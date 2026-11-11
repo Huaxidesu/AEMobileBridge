@@ -1,4 +1,4 @@
-package dev.youtiao.aemobile.bridge;
+package dev.dsmnh.horizon.bridge;
 
 import com.google.gson.JsonObject;
 import io.netty.buffer.Unpooled;
@@ -39,14 +39,14 @@ import java.util.logging.Level;
 final class ChatGuard {
 
     /** 管道中的处理器名，用于幂等检查。 */
-    static final String HANDLER_NAME = "aemobile-chatguard";
+    static final String HANDLER_NAME = "horizon-chatguard";
 
     /** 与 {@code UpstreamBridge.handle(Chat)} 一致：1.11（协议 315）起上限为 256。 */
     private static final int PROTOCOL_SWITCH = 315;
     private static final int LIMIT_LEGACY = 100;
     private static final int LIMIT_MODERN = 256;
 
-    private final AEMobileBridge plugin;
+    private final HorizonBridge plugin;
 
     private volatile boolean enabled = true;
     /** 单条消息的总长上限（UTF-16 字符数），与协议上限无关。 */
@@ -60,7 +60,7 @@ final class ChatGuard {
     private final AtomicLong truncatedCount = new AtomicLong();
     private final AtomicLong rejectedCommandCount = new AtomicLong();
 
-    ChatGuard(AEMobileBridge plugin) {
+    ChatGuard(HorizonBridge plugin) {
         this.plugin = plugin;
     }
 

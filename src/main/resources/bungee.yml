@@ -1,4 +1,5 @@
-name: AEMobileBridge
-main: dev.youtiao.aemobile.bridge.AEMobileBridge
-version: 1.2.0
-author: AEMobile
+name: HorizonBridge
+main: dev.dsmnh.horizon.bridge.HorizonBridge
+version: 1.3.0
+author: dsmnh
+description: 代理侧通用命令桥、TAB 样式下发与节点平面对齐钩子

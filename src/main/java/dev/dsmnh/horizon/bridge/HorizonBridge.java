@@ -1,4 +1,4 @@
-package dev.youtiao.aemobile.bridge;
+package dev.dsmnh.horizon.bridge;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
@@ -38,15 +38,15 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 /**
- * AEMobileBridge：代理侧通用命令桥与 TAB 样式下发。
+ * 代理侧通用命令桥与 TAB 样式下发。
  *
- * <p>后端 mod 通过 127.0.0.1 的 JSON TCP 把「以某个玩家身份执行一条代理命令」的请求发过来，
- * 本插件用捕获型 CommandSender 执行，把命令返回的聊天原样回给 App —— 不发到公屏。
+ * <p>后端节点模组通过本机 JSON TCP 把「以某个玩家身份执行一条代理命令」的请求发过来，
+ * 本插件用捕获型 CommandSender 执行，把命令返回的聊天原样回给请求方，不发到公屏。
  *
- * <p>同时注册 ServerUtilities 的 {@code SU|TabHF} 信道，玩家进入子服时自动通过 BC 代理下发
- * 定制的对称 GTNH 风格 TAB Header/Footer，客户端无需修改配置、无需重启即可实时生效。
+ * <p>同时注册 ServerUtilities 的 {@code SU|TabHF} 信道，玩家进入子服时自动通过代理下发
+ * 定制的 TAB Header/Footer，客户端无需修改配置、无需重启即可实时生效。
  */
-public final class AEMobileBridge extends Plugin implements Listener {
+public final class HorizonBridge extends Plugin implements Listener {
 
     public static final String TAB_CHANNEL = "SU|TabHF";
 
@@ -59,11 +59,12 @@ public final class AEMobileBridge extends Plugin implements Listener {
     private static final String DEFAULT_TAB_FOOTER = "&7本服: &b{SERVER}";
 
     private static final Gson GSON = new Gson();
-    private static final String DEFAULT_SECRET = "aemobile-bridge";
+    private static final String DEFAULT_SECRET = "horizon-bridge";
     private static final int DEFAULT_PORT = 44445;
     private static final int DEFAULT_CAPTURE_MS = 800;
 
     private final ChatGuard chatGuard = new ChatGuard(this);
+    private final NodePlaneReporter nodePlaneReporter = new NodePlaneReporter(this);
     private final Map<String, long[]> rate = new ConcurrentHashMap<String, long[]>();
     private final Set<String> offlinePermissions = new HashSet<String>();
     private final Set<String> allowedCommands = new HashSet<String>();
@@ -100,7 +101,8 @@ public final class AEMobileBridge extends Plugin implements Listener {
             getProxy().registerChannel(TAB_CHANNEL);
         }
         getProxy().getPluginManager().registerListener(this, this);
-        getLogger().info("AEMobileBridge listening on " + bind + ":" + port
+        nodePlaneReporter.reportAsync();
+        getLogger().info("HorizonBridge listening on " + bind + ":" + port
                 + " commands=" + allowedCommands + " prefixes=" + prefixes
                 + " tabEnabled=" + tabEnabled + " chatGuard=" + chatGuard.isEnabled());
     }
@@ -270,6 +272,7 @@ public final class AEMobileBridge extends Plugin implements Listener {
                 defaults.set("tab.header", DEFAULT_TAB_HEADER);
                 defaults.set("tab.footer", DEFAULT_TAB_FOOTER);
                 ChatGuard.writeDefaults(defaults);
+                NodePlaneReporter.writeDefaults(defaults);
                 provider.save(defaults, file);
             }
             Configuration c = provider.load(file);
@@ -297,6 +300,7 @@ public final class AEMobileBridge extends Plugin implements Listener {
             tabHeader = c.getString("tab.header", DEFAULT_TAB_HEADER);
             tabFooter = c.getString("tab.footer", DEFAULT_TAB_FOOTER);
             chatGuard.configure(c);
+            nodePlaneReporter.configure(c);
         } catch (Throwable t) {
             getLogger().warning("config load failed, using defaults: " + t);
             allowedCommands.add("music");
@@ -332,7 +336,7 @@ public final class AEMobileBridge extends Plugin implements Listener {
             public void run() {
                 acceptLoop();
             }
-        }, "AEMobileBridge-accept");
+        }, "HorizonBridge-accept");
         thread.setDaemon(true);
         thread.start();
     }
@@ -354,7 +358,7 @@ public final class AEMobileBridge extends Plugin implements Listener {
                 if (running) getLogger().warning("accept failed: " + t);
                 break;
             }
-            Thread worker = new Thread(new ClientHandler(socket), "AEMobileBridge-client");
+            Thread worker = new Thread(new ClientHandler(socket), "HorizonBridge-client");
             worker.setDaemon(true);
             worker.start();
         }
@@ -417,7 +421,7 @@ public final class AEMobileBridge extends Plugin implements Listener {
             }
 
             if ("tab_source".equals(op)) {
-                // 后端 mod（AEMobile）读 ServerUtilities 的 tab.headerText/footerText 后上报，
+                // 后端节点模组读 ServerUtilities 的 tab.headerText/footerText 后上报，
                 // 代理按子服缓存；这样文案的唯一来源就是服务端的 SU 配置，插件内不再硬编码。
                 String server = str(req, "server").trim();
                 // 后端不用手填子服名：它上报自己的 server-port，这里按端口反查 BC 里的名字。
@@ -512,7 +516,7 @@ public final class AEMobileBridge extends Plugin implements Listener {
                 // 故意发一段坏 JSON：客户端 ServerUtilities 解析失败会输出
                 // "Failed to parse SU|TabHF packet" 警告 —— 客户端日志里出现这条，
                 // 即说明信道连通，问题在文案或渲染而非投递。
-                byte[] bad = ("{\"probe\":\"aemobile\"," + System.currentTimeMillis()).getBytes(StandardCharsets.UTF_8);
+                byte[] bad = ("{\"probe\":\"horizon\"," + System.currentTimeMillis()).getBytes(StandardCharsets.UTF_8);
                 int count = 0;
                 for (ProxiedPlayer p : getProxy().getPlayers()) {
                     p.sendData(TAB_CHANNEL, bad);
