@@ -11,12 +11,15 @@ import net.md_5.bungee.api.config.ServerInfo;
 import net.md_5.bungee.api.connection.ProxiedPlayer;
 import net.md_5.bungee.api.event.PostLoginEvent;
 import net.md_5.bungee.api.event.ServerConnectedEvent;
+import net.md_5.bungee.api.event.ServerConnectEvent;
+import net.md_5.bungee.api.event.ServerSwitchEvent;
 import net.md_5.bungee.api.plugin.Listener;
 import net.md_5.bungee.api.plugin.Plugin;
 import net.md_5.bungee.config.Configuration;
 import net.md_5.bungee.config.ConfigurationProvider;
 import net.md_5.bungee.config.YamlConfiguration;
 import net.md_5.bungee.event.EventHandler;
+import net.md_5.bungee.event.EventPriority;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -30,6 +33,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -63,6 +67,8 @@ public final class AEMobileBridge extends Plugin implements Listener {
     private static final int DEFAULT_PORT = 44445;
     private static final int DEFAULT_CAPTURE_MS = 800;
 
+    private final Map<String, String> maintenanceTokens = new HashMap<>();
+    private MaintenanceGate maintenance;
     private final ChatGuard chatGuard = new ChatGuard(this);
     private final Map<String, long[]> rate = new ConcurrentHashMap<String, long[]>();
     private final Set<String> offlinePermissions = new HashSet<String>();
@@ -95,11 +101,16 @@ public final class AEMobileBridge extends Plugin implements Listener {
     @Override
     public void onEnable() {
         loadConfig();
-        startServer();
+        maintenance = new MaintenanceGate(getDataFolder().toPath().resolve("maintenance.properties"),
+                maintenanceTokens, secret, name -> {
+                    ServerInfo server = getProxy().getServerInfo(name);
+                    return server == null ? null : server.getName();
+                }, getLogger());
         if (tabEnabled) {
             getProxy().registerChannel(TAB_CHANNEL);
         }
         getProxy().getPluginManager().registerListener(this, this);
+        startServer();
         getLogger().info("AEMobileBridge listening on " + bind + ":" + port
                 + " commands=" + allowedCommands + " prefixes=" + prefixes
                 + " tabEnabled=" + tabEnabled + " chatGuard=" + chatGuard.isEnabled());
@@ -124,6 +135,16 @@ public final class AEMobileBridge extends Plugin implements Listener {
             } catch (Exception ignored) {
             }
         }
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void onServerConnect(ServerConnectEvent event) {
+        maintenance.onConnect(event);
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void onServerSwitch(ServerSwitchEvent event) {
+        maintenance.onSwitch(event.getPlayer());
     }
 
     // ------------------------------------------------------------ tab listener
@@ -297,6 +318,11 @@ public final class AEMobileBridge extends Plugin implements Listener {
             tabHeader = c.getString("tab.header", DEFAULT_TAB_HEADER);
             tabFooter = c.getString("tab.footer", DEFAULT_TAB_FOOTER);
             chatGuard.configure(c);
+            Configuration tokens = c.getSection("maintenance.tokens");
+            for (String name : tokens.getKeys()) {
+                Object value = tokens.get(name);
+                maintenanceTokens.put(name, value instanceof String ? (String) value : null);
+            }
         } catch (Throwable t) {
             getLogger().warning("config load failed, using defaults: " + t);
             allowedCommands.add("music");
@@ -377,7 +403,7 @@ public final class AEMobileBridge extends Plugin implements Listener {
                         new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8), true);
                 String line = reader.readLine();
                 if (line == null) return;
-                JsonObject response = handle(line);
+                JsonObject response = handle(line, socket.getInetAddress().isLoopbackAddress());
                 writer.println(GSON.toJson(response));
             } catch (Throwable t) {
                 getLogger().warning("request failed: " + t);
@@ -392,10 +418,14 @@ public final class AEMobileBridge extends Plugin implements Listener {
 
     // ------------------------------------------------------------ handle
 
-    private JsonObject handle(String line) {
+    private JsonObject handle(String line, boolean loopback) {
         try {
             JsonObject req = new JsonParser().parse(line).getAsJsonObject();
             String op = str(req, "op").trim().toLowerCase(Locale.ROOT);
+
+            if ("maintenance_set".equals(op) || "maintenance_status".equals(op)) {
+                return maintenance.handle(op, req, loopback);
+            }
 
             String givenSecret = str(req, "secret");
             if (secret != null && !secret.isEmpty() && !secret.equals(givenSecret)) {

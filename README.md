@@ -85,6 +85,27 @@ TCP 一行一个 JSON：
 | `tab_probe` | 故意发一段坏 JSON，客户端会打印 `Failed to parse SU|TabHF packet`，用来确认信道是否连通 | `{"ok":true,"probed":N,"payload":"..."}` |
 | `chat_guard` | 查看超长聊天守卫的配置与计数；带 `"enabled":true/false` 时同时修改开关（只在内存，BC 重启失效） | `{"ok":true,"enabled":true,"maxLength":500,"split":true,"notify":true,"overLong":0,"splitMessages":0,"segments":0,"truncated":0,"rejectedCommands":0}` |
 
+## 子服维护联动
+
+在代理的 Bridge 配置中，按 BC 子服名配置独立密钥。未配置时，现有登录和切服行为保持原样。
+
+```yaml
+maintenance:
+  tokens:
+    tks: "<替换为该子服独立生成的随机密钥>"
+```
+
+密钥使用 32–128 个 ASCII 字母、数字、下划线或连字符。同机的 AutoSaveRestart 通过回环地址访问 Bridge 的现有 JSONL 监听。维护接口专用密钥与点歌的 `secret` 独立，每个子服使用不同的密钥。
+
+| op | 字段 | 作用 |
+|---|---|---|
+| `maintenance_set` | `server`、`token`、`active`（布尔值），可选 `message` | 设置或解除指定子服的维护状态 |
+| `maintenance_status` | `server`、`token` | 查看指定子服的维护状态 |
+
+成功返回 `ok: true`、`server` 和 `active`。启用维护时可传一行最多 256 个 UTF-16 代码单元的提示。维护状态先写入插件数据目录内的 `maintenance.properties`，再对外生效。备份文件时应包含该状态文件。首次连接维护子服的玩家在断开界面收到提示，维护已开启时，从其他子服发起切换的玩家保留原连接并在聊天栏收到提示。若维护在切换途中才开启，HexaCord v148 可能已释放旧连接，此时玩家会收到维护提示并断开。
+
+维护状态在代理进程重启后恢复。异常断电后的状态取决于文件系统持久化。若状态文件无法读取或解析，代理会拦截已配置维护密钥的子服，其他子服仍正常处理连接。请恢复有效的 `maintenance.properties` 备份后重启代理。
+
 ## TAB 样式下发
 
 **文案只有一个来源：子服 ServerUtilities 的 `tab.headerText` / `tab.footerText`。**
