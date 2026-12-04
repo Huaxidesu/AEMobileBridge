@@ -9,6 +9,7 @@ import com.google.gson.JsonPrimitive;
 import net.md_5.bungee.api.ProxyServer;
 import net.md_5.bungee.api.config.ServerInfo;
 import net.md_5.bungee.api.connection.ProxiedPlayer;
+import net.md_5.bungee.api.event.PlayerDisconnectEvent;
 import net.md_5.bungee.api.event.PostLoginEvent;
 import net.md_5.bungee.api.event.ServerConnectedEvent;
 import net.md_5.bungee.api.event.ServerConnectEvent;
@@ -90,9 +91,21 @@ public final class AEMobileBridge extends Plugin implements Listener {
     private boolean tabListDebug;
     /** 下游 S38 拦截开关，默认关闭（BungeeCord 自己就会取消后端 S38）。 */
     private boolean tabListFilter;
+    /**
+     * 是否用 ServerUtilities 的 {@code SU|TabUD} 通道下发 TAB 文案与排序。
+     *
+     * <p>关掉后只显示真实玩家名（没有队伍名、没有跨服灰白区分），但不会掉线 ——
+     * 这是出问题时的回滚开关。
+     */
+    private boolean tabUseSuDisplay = true;
     /** 给 TabRoster 读的诊断开关。 */
     boolean debugTab() {
         return tabListDebug;
+    }
+
+    /** 给 TabRoster 读：是否启用 SU 显示名通道。 */
+    boolean useSuDisplay() {
+        return tabUseSuDisplay;
     }
     /** 进服后按这些毫秒数逐次下发，跨过 Forge 的 FML 握手窗口（握手期间自定义负载会被丢掉）。 */
     private int[] tabDelaysMs = {2500, 5000, 8000, 12000, 18000, 26000};
@@ -161,6 +174,12 @@ public final class AEMobileBridge extends Plugin implements Listener {
     @EventHandler(priority = EventPriority.HIGHEST)
     public void onServerSwitch(ServerSwitchEvent event) {
         maintenance.onSwitch(event.getPlayer());
+    }
+
+    /** 玩家断开：清掉 TAB 记录，避免下次同名重进时沿用旧状态。 */
+    @EventHandler
+    public void onDisconnect(PlayerDisconnectEvent event) {
+        if (tabRoster != null) tabRoster.forget(event.getPlayer());
     }
 
     // ------------------------------------------------------------ tab listener
@@ -346,6 +365,7 @@ public final class AEMobileBridge extends Plugin implements Listener {
             tabListGlobal = c.getBoolean("tab.global-list", true);
             tabListDebug = c.getBoolean("tab.debug", false);
             tabListFilter = c.getBoolean("tab.filter-backend", false);
+            tabUseSuDisplay = c.getBoolean("tab.use-su-display", true);
             tabDelaysMs = parseDelays(c.get("tab.delays-ms"));
             // 旧配置键 tab.delay-ms 保持兼容：只有一个值时视为唯一一次下发
             if (c.get("tab.delays-ms") == null && c.get("tab.delay-ms") != null) {
@@ -531,8 +551,8 @@ public final class AEMobileBridge extends Plugin implements Listener {
             }
 
             if ("tab_teams".equals(op)) {
-                // 子服上报「玩家名 → 组名」，供 TAB 列表拼 [组名] 玩家名。
-                // 队伍在子服 scoreboard 里，代理读不到，只能这样带过来。
+                // 子服上报「玩家名 → 组名\t颜色码」。队伍数据在子服的 ServerUtilities 里，
+                // 代理是独立进程读不到，只能这样带过来。
                 String server = str(req, "server").trim();
                 int sourcePort = req.has("port") ? req.get("port").getAsInt() : 0;
                 if (server.isEmpty() && sourcePort > 0) {

@@ -1,12 +1,16 @@
 package dev.youtiao.aemobile.bridge;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
 import net.md_5.bungee.api.ProxyServer;
 import net.md_5.bungee.api.connection.ProxiedPlayer;
 import net.md_5.bungee.protocol.packet.PlayerListItem;
 
 import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -17,68 +21,81 @@ import java.util.logging.Level;
 /**
  * 跨服 TAB 玩家列表。
  *
- * <p><b>要解决的三个问题</b>：本机 HexaCord 分支没有实现 {@code tab_list} 配置
+ * <p><b>要解决的问题</b>：本机 HexaCord 分支没有实现 {@code tab_list} 配置
  * （{@code tabListHandler} 恒为 {@code ServerUnique}，TAB 只显示当前子服的人）；
- * 跨服玩家要有区分色；名字前要带 ServerUtilities 的队伍组名。
+ * 需要显示全代理玩家，队伍名按队伍色、本服在上跨服在下、跨服染灰。
  *
- * <p><b>1.7.10 的协议约束（反编译确认，决定了整个实现方式）</b>：
- * {@code PlayerListItem.write} 在协议 &lt; 47 的分支里只取 {@code items[0]} 的
- * {@code displayName} 写进包（走 {@code Item.access$000 → displayName}），
- * {@code username} 根本不参与编码。客户端
- * {@code NetHandlerPlayClient.handlePlayerListItem} 拿这同一个字符串作
- * {@code playerInfoMap} 的键，然后原样当 TAB 里显示的文字。
+ * <p><b>为什么分两条通道下发</b>：
+ * <ol>
+ *   <li><b>S38 只写真实玩家名</b>。1.7.10 的 {@code S38PacketPlayerListItem} 读名字按
+ *       32 <b>字符</b> 上限校验，超限在解码阶段抛异常、netty 关闭连接（正式服日志的
+ *       {@code 40 > 32}）。而且客户端拿这个字符串当 {@code playerInfoMap} 的键，
+ *       写成带颜色码的长串会让 SU 按真实名做的判断全部失效。</li>
+ *   <li><b>文案与顺序走 {@code SU|TabUD}</b>。这是 ServerUtilities 自己的通道，
+ *       客户端 {@code TabDisplayHandler} 收下后在 {@code ModernTabRenderer} 里
+ *       <em>优先</em>使用（{@code getDisplayName} 命中就不再走 scoreboard），
+ *       并按 {@code sort} 的 {@code order} 每帧重排。JSON 插件消息，不受 32 字符限制。</li>
+ * </ol>
  *
- * <p>因此「条目键」和「显示文本」在 1.7.10 上是同一个值，无法分离。直接把内容写进去：
- * <ul>
- *   <li>内容一变，键就变 —— 旧键的条目不会自动消失，会一直叠加；
- *       实测 TAB 条目从 2 条涨到 4 条；</li>
- *   <li>BungeeCord 自己（{@code Global.onPingChange}、{@code ServerUnique.onUpdate}）
- *       还用裸名字发包，键与我们的对不上，也会各自新建一条。</li>
- * </ul>
+ * <p><b>为什么需要接管 {@code tabListHandler}</b>：默认的 {@code ServerUnique.onUpdate()}
+ * 会自己往客户端塞「裸名字」条目，那些键本类不知道，删不掉，TAB 里会留残影。
  *
- * <p>所以这里的做法是：<b>每轮先按「上一轮发给这个观察者的原文」删除，再按新文本添加</b>。
- * 记录按观察者分开存 —— 本服与跨服玩家的着色不同，各人看到的文本并不一样。
+ * <p><b>客户端没装 SU 时</b>：只显示 S38 的真实名（没有队伍名、没有灰白区分），
+ * 不再退回到「把队伍名拼进 S38」的老路 —— 那条路会掉线。
  */
 final class TabRoster {
 
-    /** 刷新间隔。 */
-    private static final long REFRESH_MS = 3000L;
+    /** 兜底刷新间隔，用于补延迟变化与漏掉的上下线。 */
+    private static final long REFRESH_MS = 5000L;
 
-    /** 本服玩家用原色，跨服玩家用灰色。 */
-    private static final String COLOR_SELF = "\u00a7f";
-    private static final String COLOR_REMOTE = "\u00a77";
+    /** ServerUtilities 的 TAB 显示名/排序通道。 */
+    static final String SU_DISPLAY_CHANNEL = "SU|TabUD";
+
+    /** SU 的 modid，用来判断客户端装没装它。 */
+    private static final String SU_MODID = "serverutilities";
 
     private final AEMobileBridge plugin;
 
-    /** 玩家 UUID → 条目 UUID，保持稳定（同一玩家每轮同一个 UUID）。 */
-    private final ConcurrentMap<UUID, UUID> entryIds = new ConcurrentHashMap<UUID, UUID>();
-
-    /**
-     * 观察者名 → （条目 UUID → 上一轮发给他的显示文本）。
-     *
-     * <p>要按观察者分开记，是因为本服玩家不染色、跨服玩家染灰，
-     * 同一个人在不同观察者眼里的文本不同，删除时必须用各自那一份。
-     */
-    private final ConcurrentMap<String, Map<UUID, String>> shownTo =
-            new ConcurrentHashMap<String, Map<UUID, String>>();
-
-    /** 各子服上报的「玩家名 → 组名」；队伍数据在子服 scoreboard 里，代理读不到。 */
+    /** 各子服上报的「玩家名 → 组名\t颜色」。队伍在子服里，代理读不到。 */
     private final ConcurrentMap<String, Map<String, String>> teamsByServer =
+            new ConcurrentHashMap<String, Map<String, String>>();
+
+    /** 观察者名 → 上一轮实际下发的文案，只发差量。 */
+    private final ConcurrentMap<String, Map<String, String>> sentTo =
             new ConcurrentHashMap<String, Map<String, String>>();
 
     TabRoster(AEMobileBridge plugin) {
         this.plugin = plugin;
     }
 
+    void start() {
+        ProxyServer.getInstance().getScheduler().schedule(plugin, new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    refreshAll();
+                } catch (Throwable t) {
+                    plugin.getLogger().warning("TAB 列表刷新失败: " + t);
+                }
+            }
+        }, REFRESH_MS, REFRESH_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+    }
+
+    /** 记录某个子服上报的队伍表。 */
+    void putTeams(String server, Map<String, String> teams) {
+        if (server == null) return;
+        if (teams == null) {
+            teamsByServer.remove(server);
+        } else {
+            teamsByServer.put(server, teams);
+        }
+    }
+
     /**
      * 把玩家的 {@code tabListHandler} 换成不写列表的占位实现。
      *
-     * <p>必须这么做：默认的 {@code ServerUnique.onUpdate()} 会自己 {@code sendPacket}
-     * 一份「裸名字」条目给客户端（{@code DownstreamBridge} 随后才用 {@code CancelSendSignal}
-     * 取消原始转发）。那些条目的键是纯玩家名，我们并不知道它们发过什么，因此永远删不掉，
-     * 表现为 TAB 里一直挂着一条没有颜色、没有组名的残影。
-     *
-     * <p>换成 {@link SilentTabList} 后，后端列表不再流到客户端，列表完全由本类负责。
+     * <p>必须在 {@code PostLoginEvent} 里替换：此时 {@code UpstreamBridge} 的构造已跑完
+     * （它调用过旧的 {@code onConnect()}），所以替换后要由本类自己补一次全量下发。
      */
     void takeOver(ProxiedPlayer player) {
         try {
@@ -99,7 +116,6 @@ final class TabRoster {
         }
     }
 
-    /** 在 {@code UserConnection} 里找 {@code TabList} 类型的字段，按类型匹配避免字段改名失效。 */
     private static Field findTabListField(Class<?> type) {
         for (Class<?> t = type; t != null && t != Object.class; t = t.getSuperclass()) {
             for (Field f : t.getDeclaredFields()) {
@@ -132,192 +148,183 @@ final class TabRoster {
         public void onDisconnect() {}
     }
 
-    void start() {
-        ProxyServer.getInstance().getScheduler().schedule(plugin, new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    refreshAll();
-                } catch (Throwable t) {
-                    plugin.getLogger().warning("TAB 列表刷新失败: " + t);
-                }
-            }
-        }, REFRESH_MS, REFRESH_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+    /** 玩家下线时清掉它的记录。 */
+    void forget(ProxiedPlayer player) {
+        if (player == null) return;
+        sentTo.remove(player.getName());
     }
 
-    /** 记录某个子服上报的组名表。 */
-    void putTeams(String server, Map<String, String> teams) {
-        if (server == null) return;
-        if (teams == null) {
-            teamsByServer.remove(server);
-        } else {
-            teamsByServer.put(server, teams);
-        }
-    }
-
-    /** 重新汇总并向所有在线玩家推送列表。 */
+    /** 重新汇总并向所有在线玩家推送。 */
     void refreshAll() {
         Collection<ProxiedPlayer> online = ProxyServer.getInstance().getPlayers();
-        if (online.isEmpty()) return;
-
-        for (ProxiedPlayer target : online) {
-            if (!entryIds.containsKey(target.getUniqueId())) {
-                entryIds.put(target.getUniqueId(), UUID.randomUUID());
-            }
+        if (online.isEmpty()) {
+            sentTo.clear();
+            return;
         }
 
-        // 已下线的玩家：清掉它的记录，避免键盘残留
-        for (UUID id : entryIds.keySet()) {
-            boolean online2 = false;
-            for (ProxiedPlayer t : online) {
-                if (t.getUniqueId().equals(id)) {
-                    online2 = true;
-                    break;
-                }
-            }
-            if (!online2) entryIds.remove(id);
+        List<TabLabels.Entry> all = new ArrayList<TabLabels.Entry>(online.size());
+        for (ProxiedPlayer target : online) {
+            String server = serverOf(target);
+            String[] team = teamOf(server, target.getName());
+            all.add(new TabLabels.Entry(target.getName(), server, team[0], team[1]));
         }
 
         for (ProxiedPlayer viewer : online) {
-            String viewerServer = serverOf(viewer);
-            Map<UUID, String> prev = shownTo.get(viewer.getName());
-            if (prev == null) {
-                prev = new ConcurrentHashMap<UUID, String>();
-                shownTo.put(viewer.getName(), prev);
-            }
             try {
-                // 先删上一轮发过的（按各自的原文），再发新的
-                for (Map.Entry<UUID, String> e : prev.entrySet()) {
-                    sendRemove(viewer, e.getKey(), e.getValue());
-                }
-
-                // 排序：本服玩家在前、跨服在后（与原 BungeeTabListPlus 的
-                // "server viewer-first" 一致），同组内按名字排，保证位置稳定不乱跳。
-                List<ProxiedPlayer> ordered = new ArrayList<ProxiedPlayer>(online);
-                java.util.Collections.sort(ordered, new java.util.Comparator<ProxiedPlayer>() {
-
-                    @Override
-                    public int compare(ProxiedPlayer a, ProxiedPlayer b) {
-                        boolean ra = !viewerServer.equals(serverOf(a));
-                        boolean rb = !viewerServer.equals(serverOf(b));
-                        if (ra != rb) return ra ? 1 : -1;
-                        return a.getName().compareToIgnoreCase(b.getName());
-                    }
-                });
-
-                List<PlayerListItem.Item> items = new ArrayList<PlayerListItem.Item>(online.size());
-                for (ProxiedPlayer target : ordered) {
-                    UUID entryId = entryIds.get(target.getUniqueId());
-                    if (entryId == null) continue;
-                    String label = label(viewerServer, target);
-                    PlayerListItem.Item item = new PlayerListItem.Item();
-                    item.setUuid(entryId);
-                    item.setGamemode(0);
-                    item.setPing(target.getPing());
-                    // username 在 1.7.10 不进包，但仍设成同一个值，便于工具与日志辨认
-                    item.setUsername(label);
-                    item.setDisplayName(label);
-                    items.add(item);
-                }
-                if (!items.isEmpty()) {
-                    // 1.7.10 的 write 只取 items[0]（`aload_0; iconst_0; aaload`），
-                    // 一个包带多个条目时后面的会被静默丢弃 —— 实测「发出 2 条、客户端只见 1 条」。
-                    // 所以每个条目单独一个包。
-                    for (PlayerListItem.Item one : items) {
-                        PlayerListItem add = new PlayerListItem();
-                        add.setAction(PlayerListItem.Action.ADD_PLAYER);
-                        add.setItems(new PlayerListItem.Item[]{one});
-                        viewer.unsafe().sendPacket(add);
-                    }
-                }
-
-                // 记下这一轮实际发给他的文本
-                prev.clear();
-                for (ProxiedPlayer target : online) {
-                    UUID entryId = entryIds.get(target.getUniqueId());
-                    if (entryId != null) prev.put(entryId, label(viewerServer, target));
-                }
+                pushTo(viewer, all, online);
             } catch (Throwable t) {
                 plugin.getLogger().log(Level.FINE, "TAB 下发失败：" + viewer.getName(), t);
             }
         }
 
         if (plugin.debugTab()) {
-            StringBuilder sb = new StringBuilder("[TabRoster] 已向 " + online.size() + " 名玩家推送；");
-            for (ProxiedPlayer viewer : online) {
-                sb.append(' ').append(viewer.getName()).append('(').append(serverOf(viewer)).append(")=");
-                Map<UUID, String> m = shownTo.get(viewer.getName());
-                if (m == null || m.isEmpty()) {
-                    sb.append("空");
-                } else {
-                    sb.append('[');
-                    boolean first = true;
-                    for (String v : m.values()) {
-                        if (!first) sb.append(" | ");
-                        sb.append(v);
-                        first = false;
-                    }
-                    sb.append(']');
-                }
-            }
-            plugin.getLogger().info(sb.toString());
+            plugin.getLogger().info("[TabRoster] 已向 " + online.size() + " 名玩家推送（SU="
+                    + suCount(online) + "）");
         }
     }
 
-    private void sendRemove(ProxiedPlayer viewer, UUID entryId, String text) {
+    private void pushTo(ProxiedPlayer viewer, List<TabLabels.Entry> all, Collection<ProxiedPlayer> online) {
+        String viewerServer = serverOf(viewer);
+        List<TabLabels.Entry> ordered = TabLabels.order(viewerServer, all);
+        boolean useSu = plugin.useSuDisplay() && hasServerUtilities(viewer);
+
+        // 1. S38：只放真实名。玩家第一次出现时加，之后不再重发（名字不会变）。
+        Map<String, String> prev = sentTo.get(viewer.getName());
+        if (prev == null) {
+            prev = new ConcurrentHashMap<String, String>();
+            sentTo.put(viewer.getName(), prev);
+        }
+        Map<String, UUID> ids = new LinkedHashMap<String, UUID>();
+        for (ProxiedPlayer p : online) ids.put(p.getName(), p.getUniqueId());
+        for (TabLabels.Entry e : ordered) {
+            if (prev.containsKey(e.name)) continue;
+            UUID id = ids.get(e.name);
+            if (id != null) sendAdd(viewer, id, e.name);
+        }
+        // 已离线的人从客户端列表里摘掉
+        List<String> gone = new ArrayList<String>();
+        for (String name : prev.keySet()) {
+            boolean still = false;
+            for (TabLabels.Entry e : all) {
+                if (e.name.equals(name)) {
+                    still = true;
+                    break;
+                }
+            }
+            if (!still) gone.add(name);
+        }
+        for (String name : gone) sendRemove(viewer, name);
+
+        // 2. SU|TabUD：文案 + 顺序。没有 SU 的客户端只做到上一步。
+        Map<String, String> now = new ConcurrentHashMap<String, String>();
+        if (useSu) {
+            JsonObject update = new JsonObject();
+            JsonObject players = new JsonObject();
+            for (TabLabels.Entry e : ordered) {
+                boolean remote = !viewerServer.isEmpty() && !viewerServer.equals(e.server);
+                String label = TabLabels.label(e.team, e.teamColor, e.name, remote);
+                now.put(e.name, label);
+                if (!label.equals(prev.get(e.name))) {
+                    JsonObject one = new JsonObject();
+                    one.addProperty("displayName", label);
+                    players.add(e.name, one);
+                }
+            }
+            if (players.entrySet().size() > 0) {
+                update.addProperty("action", "update");
+                update.add("players", players);
+                sendSu(viewer, update);
+            }
+            if (!gone.isEmpty()) {
+                JsonObject remove = new JsonObject();
+                remove.addProperty("action", "remove");
+                JsonArray arr = new JsonArray();
+                for (String name : gone) arr.add(new com.google.gson.JsonPrimitive(name));
+                remove.add("players", arr);
+                sendSu(viewer, remove);
+            }
+            JsonObject sort = new JsonObject();
+            sort.addProperty("action", "sort");
+            JsonArray order = new JsonArray();
+            for (TabLabels.Entry e : ordered) order.add(new com.google.gson.JsonPrimitive(e.name));
+            sort.add("order", order);
+            sendSu(viewer, sort);
+        }
+
+        prev.clear();
+        prev.putAll(now.isEmpty() ? labelOnly(viewerServer, ordered) : now);
+    }
+
+    /** 没有 SU 时也要记住「已经发过谁」，否则每轮都会重发 S38。 */
+    private static Map<String, String> labelOnly(String viewerServer, List<TabLabels.Entry> ordered) {
+        Map<String, String> m = new LinkedHashMap<String, String>();
+        for (TabLabels.Entry e : ordered) m.put(e.name, e.name);
+        return m;
+    }
+
+    private void sendAdd(ProxiedPlayer viewer, UUID id, String name) {
         PlayerListItem.Item item = new PlayerListItem.Item();
-        item.setUuid(entryId);
-        item.setUsername(text);
-        item.setDisplayName(text);
+        item.setUuid(id);
+        item.setUsername(TabLabels.s38Name(name));
+        item.setDisplayName(TabLabels.s38Name(name));
+        item.setGamemode(0);
+        item.setPing(0);
+        PlayerListItem packet = new PlayerListItem();
+        packet.setAction(PlayerListItem.Action.ADD_PLAYER);
+        packet.setItems(new PlayerListItem.Item[]{item});
+        viewer.unsafe().sendPacket(packet);
+    }
+
+    private void sendRemove(ProxiedPlayer viewer, String name) {
+        PlayerListItem.Item item = new PlayerListItem.Item();
+        item.setUsername(TabLabels.s38Name(name));
+        item.setDisplayName(TabLabels.s38Name(name));
         PlayerListItem packet = new PlayerListItem();
         packet.setAction(PlayerListItem.Action.REMOVE_PLAYER);
         packet.setItems(new PlayerListItem.Item[]{item});
         viewer.unsafe().sendPacket(packet);
     }
 
-    /**
-     * 组装一个条目的显示名：{@code [组名] 玩家名}。
-     *
-     * <p>组名用所属队伍的颜色渲染（与服务端聊天里一致），玩家名按所在子服着色 ——
-     * 本服原色、跨服灰色。组名颜色取自子服上报的 {@code TeamInfo.color}，
-     * 拿不到时退回「本服/跨服」那套颜色。
-     */
-    private String label(String viewerServer, ProxiedPlayer target) {
-        String targetServer = serverOf(target);
-        boolean remote = !viewerServer.isEmpty() && !viewerServer.equals(targetServer);
-        StringBuilder sb = new StringBuilder();
-
-        String[] team = teamOf(targetServer, target.getName());
-        if (team != null && !team[0].isEmpty()) {
-            // 组名颜色优先；队伍没有颜色时跟随本服/跨服配色
-            String teamColor = team[1];
-            sb.append(teamColor.isEmpty()
-                    ? (remote ? COLOR_REMOTE : COLOR_SELF)
-                    : "\u00a7" + teamColor);
-            sb.append('[').append(toSection(team[0])).append("] ");
+    private void sendSu(ProxiedPlayer viewer, JsonObject json) {
+        try {
+            viewer.sendData(SU_DISPLAY_CHANNEL, json.toString().getBytes(StandardCharsets.UTF_8));
+        } catch (Throwable t) {
+            plugin.getLogger().log(Level.FINE, "SU|TabUD 下发失败：" + viewer.getName(), t);
         }
-
-        sb.append(remote ? COLOR_REMOTE : COLOR_SELF);
-        sb.append(target.getName());
-        return sb.toString();
     }
 
-    /** @return {组名, 颜色码字符}；没有则 null */
+    /** 客户端是否装了 ServerUtilities：BC 在登录期记下了 FML 模组列表。 */
+    private static boolean hasServerUtilities(ProxiedPlayer player) {
+        try {
+            Map<String, String> mods = player.getModList();
+            if (mods == null || mods.isEmpty()) return false;
+            for (String id : mods.keySet()) {
+                if (SU_MODID.equalsIgnoreCase(id)) return true;
+            }
+        } catch (Throwable ignored) {
+            // 取不到就当没装，走降级路径
+        }
+        return false;
+    }
+
+    private static int suCount(Collection<ProxiedPlayer> online) {
+        int n = 0;
+        for (ProxiedPlayer p : online) {
+            if (hasServerUtilities(p)) n++;
+        }
+        return n;
+    }
+
+    /** @return {组名, 颜色码}；没有则两个空串 */
     private String[] teamOf(String server, String playerName) {
-        if (server == null || playerName == null) return null;
+        if (server == null || playerName == null) return new String[]{"", ""};
         Map<String, String> teams = teamsByServer.get(server);
-        if (teams == null) return null;
+        if (teams == null) return new String[]{"", ""};
         String v = teams.get(playerName);
-        if (v == null) return null;
+        if (v == null) return new String[]{"", ""};
         int tab = v.indexOf('\t');
         if (tab < 0) return new String[]{v, ""};
         return new String[]{v.substring(0, tab), v.substring(tab + 1)};
-    }
-
-    /** {@code &a} → {@code §a}；已经是 {@code §} 的原样保留。 */
-    private static String toSection(String s) {
-        if (s == null) return "";
-        return s.replace('&', '\u00a7');
     }
 
     private static String serverOf(ProxiedPlayer p) {
