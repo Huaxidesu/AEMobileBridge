@@ -43,7 +43,19 @@ public final class TabLabelsTest {
         orderPutsViewerServerFirst();
         orderUnknownServerKeepsOrder();
         orderIsStableWithinGroup();
+        s38NameKeepsPlainNameForPing();
         System.out.println("TabLabelsTest 全部通过：" + passed + " 项");
+    }
+
+    /**
+     * 延迟刷新依赖「同名重发」：S38 的键就是这个名字，重发时客户端才认得出是同一条目。
+     * 一旦名字被加工（加颜色码/组名），延迟更新会变成新建条目，表现为 0ms 或重复行。
+     */
+    private static void s38NameKeepsPlainNameForPing() {
+        String plain = "Huaxidesu";
+        eq(plain, TabLabels.s38Name(plain), "S38 名字可直接作延迟更新的键");
+        check(!TabLabels.s38Name(plain).equals(TabLabels.label("深空矩阵", "b", plain, false)),
+                "S38 名字与显示文案必须不同");
     }
 
     /** 队伍名与颜色都要出现，名字用本服白 / 跨服灰。 */

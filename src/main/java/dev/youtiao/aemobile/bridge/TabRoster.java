@@ -45,8 +45,13 @@ import java.util.logging.Level;
  */
 final class TabRoster {
 
-    /** 兜底刷新间隔，用于补延迟变化与漏掉的上下线。 */
-    private static final long REFRESH_MS = 5000L;
+    /**
+     * 兜底刷新间隔，用于补延迟变化与漏掉的上下线。
+     *
+     * <p>2 秒是延迟显示与开销之间的折中：每轮每人一个短包（名字 + ping，约 20 字节），
+     * 10 人在线时每秒约 10 个包。原版后端自己也是每 20 tick 刷新一次延迟，量级相当。
+     */
+    private static final long REFRESH_MS = 2000L;
 
     /** ServerUtilities 的 TAB 显示名/排序通道。 */
     static final String SU_DISPLAY_CHANNEL = "SU|TabUD";
@@ -188,18 +193,32 @@ final class TabRoster {
         List<TabLabels.Entry> ordered = TabLabels.order(viewerServer, all);
         boolean useSu = plugin.useSuDisplay() && hasServerUtilities(viewer);
 
-        // 1. S38：只放真实名。玩家第一次出现时加，之后不再重发（名字不会变）。
+        // 1. S38：只放真实名。新玩家首次出现时加；已在列表里的每轮重发一次以刷新延迟。
+        //
+        // 延迟必须每轮重发：协议 < 47 的 write 只写「名字 + 在线标记 + ping」三项，
+        // 客户端 handlePlayerListItem 在 map 里查到同名条目时只更新 responseTime，
+        // 不会重建条目 —— 所以重发同名包正好就是「更新延迟」，且不影响列表顺序。
+        // 曾因只在首次发一次、且 ping 硬编码 0，表现为所有人后面永远显示 0ms。
         Map<String, String> prev = sentTo.get(viewer.getName());
         if (prev == null) {
             prev = new ConcurrentHashMap<String, String>();
             sentTo.put(viewer.getName(), prev);
         }
+        Map<String, Integer> pings = new LinkedHashMap<String, Integer>();
         Map<String, UUID> ids = new LinkedHashMap<String, UUID>();
-        for (ProxiedPlayer p : online) ids.put(p.getName(), p.getUniqueId());
+        for (ProxiedPlayer p : online) {
+            pings.put(p.getName(), Integer.valueOf(p.getPing()));
+            ids.put(p.getName(), p.getUniqueId());
+        }
         for (TabLabels.Entry e : ordered) {
-            if (prev.containsKey(e.name)) continue;
-            UUID id = ids.get(e.name);
-            if (id != null) sendAdd(viewer, id, e.name);
+            Integer ping = pings.get(e.name);
+            if (ping == null) continue;
+            if (!prev.containsKey(e.name)) {
+                UUID id = ids.get(e.name);
+                if (id != null) sendAdd(viewer, id, e.name, ping.intValue());
+            } else {
+                sendLatency(viewer, e.name, ping.intValue());
+            }
         }
         // 已离线的人从客户端列表里摘掉
         List<String> gone = new ArrayList<String>();
@@ -262,15 +281,33 @@ final class TabRoster {
         return m;
     }
 
-    private void sendAdd(ProxiedPlayer viewer, UUID id, String name) {
+    private void sendAdd(ProxiedPlayer viewer, UUID id, String name, int ping) {
         PlayerListItem.Item item = new PlayerListItem.Item();
         item.setUuid(id);
         item.setUsername(TabLabels.s38Name(name));
         item.setDisplayName(TabLabels.s38Name(name));
         item.setGamemode(0);
-        item.setPing(0);
+        item.setPing(ping);
         PlayerListItem packet = new PlayerListItem();
         packet.setAction(PlayerListItem.Action.ADD_PLAYER);
+        packet.setItems(new PlayerListItem.Item[]{item});
+        viewer.unsafe().sendPacket(packet);
+    }
+
+    /**
+     * 刷新某个条目的延迟。
+     *
+     * <p>协议 < 47 的编码只写「名字 + 在线标记 + ping」，不看 {@code action}；
+     * 客户端按名字查到已有条目后只更新 {@code responseTime}，不会重建条目，
+     * 因此重发同名包就等于「只改延迟」，列表顺序与显示名都不受影响。
+     */
+    private void sendLatency(ProxiedPlayer viewer, String name, int ping) {
+        PlayerListItem.Item item = new PlayerListItem.Item();
+        item.setUsername(TabLabels.s38Name(name));
+        item.setDisplayName(TabLabels.s38Name(name));
+        item.setPing(ping);
+        PlayerListItem packet = new PlayerListItem();
+        packet.setAction(PlayerListItem.Action.UPDATE_LATENCY);
         packet.setItems(new PlayerListItem.Item[]{item});
         viewer.unsafe().sendPacket(packet);
     }
