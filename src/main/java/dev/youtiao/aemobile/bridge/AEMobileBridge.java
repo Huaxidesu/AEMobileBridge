@@ -82,6 +82,18 @@ public final class AEMobileBridge extends Plugin implements Listener {
     private int defaultCaptureMs = DEFAULT_CAPTURE_MS;
 
     private boolean tabEnabled = true;
+    /** TAB 玩家列表跨服汇总；{@code tabListGlobal} 关闭时为 null。 */
+    private TabRoster tabRoster;
+    /** 是否把全代理玩家汇总到 TAB 列表里（本机 HexaCord 未实现 tab_list，只能自己做）。 */
+    private boolean tabListGlobal = true;
+    /** TAB 汇总的诊断日志开关，默认关闭，避免每 5 秒刷一行。 */
+    private boolean tabListDebug;
+    /** 下游 S38 拦截开关，默认关闭（BungeeCord 自己就会取消后端 S38）。 */
+    private boolean tabListFilter;
+    /** 给 TabRoster 读的诊断开关。 */
+    boolean debugTab() {
+        return tabListDebug;
+    }
     /** 进服后按这些毫秒数逐次下发，跨过 Forge 的 FML 握手窗口（握手期间自定义负载会被丢掉）。 */
     private int[] tabDelaysMs = {2500, 5000, 8000, 12000, 18000, 26000};
     private String tabHeader = DEFAULT_TAB_HEADER;
@@ -108,6 +120,10 @@ public final class AEMobileBridge extends Plugin implements Listener {
                 }, getLogger());
         if (tabEnabled) {
             getProxy().registerChannel(TAB_CHANNEL);
+        }
+        if (tabListGlobal) {
+            tabRoster = new TabRoster(this);
+            tabRoster.start();
         }
         getProxy().getPluginManager().registerListener(this, this);
         startServer();
@@ -156,6 +172,7 @@ public final class AEMobileBridge extends Plugin implements Listener {
     @EventHandler
     public void onPostLogin(final PostLoginEvent event) {
         chatGuard.inject(event.getPlayer());
+        if (tabRoster != null) tabRoster.takeOver(event.getPlayer());
     }
 
     /**
@@ -171,6 +188,20 @@ public final class AEMobileBridge extends Plugin implements Listener {
         // 切服只重建代理到子服的管道，玩家到代理的连接不变；此处补充调用用于覆盖
         // 管道被其他插件重建的情况，重复注入由幂等检查拦下。
         chatGuard.inject(event.getPlayer());
+        if (tabRoster != null && !tabListGlobal) {
+            final ProxiedPlayer p = event.getPlayer();
+            // 略等一会儿再推：此时 FML 握手尚未结束，太早发会被客户端丢弃。
+            getProxy().getScheduler().schedule(this, new Runnable() {
+                @Override
+                public void run() {
+                    if (!p.isConnected()) return;
+                    try {
+                        tabRoster.refreshAll();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }, 3000L, TimeUnit.MILLISECONDS);
+        }
         if (!tabEnabled) return;
         final ProxiedPlayer player = event.getPlayer();
         final String serverName = event.getServer() != null && event.getServer().getInfo() != null
@@ -309,6 +340,12 @@ public final class AEMobileBridge extends Plugin implements Listener {
             offlinePermissions.addAll(c.getStringList("offline-permissions"));
 
             tabEnabled = c.getBoolean("tab.enabled", true);
+            // 本机 HexaCord 没实现 tab_list：只解析配置、不实例化 Global/GlobalPing，
+            // tabListHandler 恒为 ServerUnique，TAB 只显示当前子服的人。
+            // 因此默认由本插件汇总全代理玩家，见 TabRoster。
+            tabListGlobal = c.getBoolean("tab.global-list", true);
+            tabListDebug = c.getBoolean("tab.debug", false);
+            tabListFilter = c.getBoolean("tab.filter-backend", false);
             tabDelaysMs = parseDelays(c.get("tab.delays-ms"));
             // 旧配置键 tab.delay-ms 保持兼容：只有一个值时视为唯一一次下发
             if (c.get("tab.delays-ms") == null && c.get("tab.delay-ms") != null) {
@@ -471,6 +508,10 @@ public final class AEMobileBridge extends Plugin implements Listener {
                     suTabByServer.put(server, new String[]{
                             h == null || h.isEmpty() ? null : h,
                             f == null || f.isEmpty() ? null : f});
+                    if (tabListDebug) {
+                        getLogger().info("[tab_source] 缓存 '" + server + "' header="
+                                + (h == null ? -1 : h.length()) + " footer=" + (f == null ? -1 : f.length()));
+                    }
                 }
                 int count = 0;
                 for (ProxiedPlayer p : getProxy().getPlayers()) {
@@ -486,6 +527,40 @@ public final class AEMobileBridge extends Plugin implements Listener {
                 out.addProperty("synced", count);
                 out.addProperty("header", h == null ? "" : h);
                 out.addProperty("footer", f == null ? "" : f);
+                return out;
+            }
+
+            if ("tab_teams".equals(op)) {
+                // 子服上报「玩家名 → 组名」，供 TAB 列表拼 [组名] 玩家名。
+                // 队伍在子服 scoreboard 里，代理读不到，只能这样带过来。
+                String server = str(req, "server").trim();
+                int sourcePort = req.has("port") ? req.get("port").getAsInt() : 0;
+                if (server.isEmpty() && sourcePort > 0) {
+                    server = serverNameOfPort(sourcePort);
+                }
+                if (server.isEmpty()) {
+                    JsonObject out = new JsonObject();
+                    out.addProperty("ok", false);
+                    out.addProperty("error", "无法确定子服名");
+                    return out;
+                }
+                Map<String, String> teams = new java.util.LinkedHashMap<String, String>();
+                if (req.has("teams") && req.get("teams").isJsonObject()) {
+                    for (Map.Entry<String, JsonElement> e : req.getAsJsonObject("teams").entrySet()) {
+                        String name = e.getKey();
+                        String team = e.getValue() == null || e.getValue().isJsonNull()
+                                ? "" : e.getValue().getAsString();
+                        if (team != null && !team.isEmpty()) teams.put(name, team);
+                    }
+                }
+                if (tabRoster != null) tabRoster.putTeams(server, teams);
+                if (tabListDebug) {
+                    getLogger().info("[tab_teams] '" + server + "' 收到 " + teams.size() + " 条组名");
+                }
+                JsonObject out = new JsonObject();
+                out.addProperty("ok", true);
+                out.addProperty("server", server);
+                out.addProperty("count", teams.size());
                 return out;
             }
 

@@ -1,5 +1,13 @@
 # AEMobileBridge
 
+| 仓库 | 是什么 |
+|---|---|
+| [AEMobile](https://github.com/Huaxidesu/AEMobile) | 服务端 mod：AE 监控器、TCP 服务、图标导出命令 |
+| [AEMobileApp](https://github.com/Huaxidesu/AEMobileApp) | 手机端 App：AE 监控、物品 / 流体 / 源质终端、公屏聊天 |
+| [AEMobileIcoOutput](https://github.com/Huaxidesu/AEMobileIcoOutput) | 图标库维护包：导出、建库、出包脚本 |
+| **[AEMobileBridge](https://github.com/Huaxidesu/AEMobileBridge)** | 代理插件（本仓库）：App 命令桥、TAB 样式下发、超长聊天守卫 |
+| [AEMobileChat](https://github.com/Huaxidesu/AEMobileChat) | 聊天增强与跨服转发 mod：富文本格式化、跨服转发、成就公告 |
+
 代理侧**通用命令桥**：后端 mod 把「以某个玩家身份执行一条代理命令」的请求发过来，本插件执行并把命令返回的聊天**只回给 App**，不发公屏。
 
 目前 App 用它做 AllMusic 点歌（`/music`），但协议不绑定 music：以后要加其他代理命令（比如其它聊天/活动插件），把命令根加到 `allow-commands` 即可。
@@ -124,6 +132,28 @@ maintenance:
   所以按 `delays-ms` 阶梯重发；切服或断线后自动停止，不会向旧连接发送。
 - **客户端要求**：GTNH 整合包自带的 ServerUtilities，外加 [AEMobile](https://github.com/Huaxidesu/AEMobile)
   3.5.0+ 的后备钩子（3.6.1 起还会自动处理下述冲突）。
+
+## 跨服玩家列表
+
+按 TAB 只看到当前子服的人，是因为本机使用的 HexaCord 分支**没有实现 `tab_list` 配置** ——
+配置能解析，但没有任何代码实例化 `Global` / `GlobalPing`，`tabListHandler` 恒为
+`ServerUnique`。改 `config.yml` 的 `tab_list` 无效。
+
+插件自己接管列表（`TabRoster`，`tab.global-list` 默认开）：
+
+- **固定条目键**：每个在线玩家分一个稳定的条目 UUID，内容变了也只换显示文本。
+- **每轮先删后加**：1.7.10 的 S38 只发 `displayName`，而客户端拿它当条目键 ——
+  键即文本，内容一变旧条目就留在列表里。所以每轮先按「上一轮发给这个观察者的原文」
+  `REMOVE_PLAYER`，再 `ADD_PLAYER`。记录按观察者分开存，因为本服/跨服着色不同。
+- **一个包一个条目**：协议 < 47 的 `write` 只取 `items[0]`，多条目会被静默丢弃。
+- **接管 `tabListHandler`**：`ServerUnique.onUpdate()` 会自己发裸名字条目，那些键第三方
+  删不掉，会留下无颜色无组名的残影。换成空实现的 `TabList` 子类后列表完全由插件负责。
+- **排序**：本服玩家在前、跨服在后，同组按名字排。
+- **配色**：组名用所属队伍的颜色（子服经 `tab_teams` 上报 `组名 + \t + 颜色码字符`），
+  玩家名按所在子服 —— 本服原色、跨服灰色。
+
+队伍数据在子服 scoreboard 里，代理读不到，由 AEMobile 3.7.2+ 上报。
+**启用本功能时不要再装 BungeeTabListPlus**，两者会抢同一个列表。
 
 ### TAB 重叠 / 页眉页脚不显示排查
 
