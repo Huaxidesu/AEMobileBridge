@@ -107,6 +107,36 @@ public final class AEMobileBridge extends Plugin implements Listener {
     boolean useSuDisplay() {
         return tabUseSuDisplay;
     }
+
+    /** 玩家进出子服的跨服播报。 */
+    private final PresenceRelay presence = new PresenceRelay(this);
+    /** 是否把玩家进出同步到其它子服。 */
+    private boolean relayPresence = true;
+    /** 跨服帧走的子通道名，必须与子服 AEMobileChat 的 relay.channel 一致。 */
+    private String relayChannel = "gtnchat";
+    /** 子服名 → 中文显示名，用于跨服播报的前缀。 */
+    private final Map<String, String> serverDisplays = new HashMap<String, String>();
+    /** 代理自己生成的播报用什么前缀（玩家进出没有具体子服归属）。 */
+    private String proxyDisplay = "跨服";
+
+    boolean relayPresence() {
+        return relayPresence;
+    }
+
+    String relayChannel() {
+        return relayChannel;
+    }
+
+    String proxyDisplayName() {
+        return proxyDisplay;
+    }
+
+    /** 子服名对应的中文名，没配置时退回子服名本身。 */
+    String serverDisplayName(String serverName) {
+        if (serverName == null) return "";
+        String v = serverDisplays.get(serverName);
+        return v == null || v.isEmpty() ? serverName : v;
+    }
     /** 进服后按这些毫秒数逐次下发，跨过 Forge 的 FML 握手窗口（握手期间自定义负载会被丢掉）。 */
     private int[] tabDelaysMs = {2500, 5000, 8000, 12000, 18000, 26000};
     private String tabHeader = DEFAULT_TAB_HEADER;
@@ -176,10 +206,22 @@ public final class AEMobileBridge extends Plugin implements Listener {
         maintenance.onSwitch(event.getPlayer());
     }
 
+    /**
+     * 玩家连上子服：这里才知道他进了哪台服，用于区分首次进网络与服间切换。
+     *
+     * <p>用 {@code ServerConnectedEvent} 而不是 {@code ServerSwitchEvent}：后者在
+     * 切换流程中途触发，此时 {@code getServer()} 可能还是旧的。
+     */
+    @EventHandler
+    public void onServerConnectedForPresence(final ServerConnectedEvent event) {
+        presence.onConnected(event.getPlayer(), event.getServer() == null ? null : event.getServer().getInfo());
+    }
+
     /** 玩家断开：清掉 TAB 记录，避免下次同名重进时沿用旧状态。 */
     @EventHandler
     public void onDisconnect(PlayerDisconnectEvent event) {
         if (tabRoster != null) tabRoster.forget(event.getPlayer());
+        presence.onQuit(event.getPlayer());
     }
 
     // ------------------------------------------------------------ tab listener
@@ -340,6 +382,14 @@ public final class AEMobileBridge extends Plugin implements Listener {
                 defaults.set("tab.prefer-server-config", true);
                 defaults.set("tab.header", DEFAULT_TAB_HEADER);
                 defaults.set("tab.footer", DEFAULT_TAB_FOOTER);
+                defaults.set("tab.global-list", true);
+                defaults.set("tab.use-su-display", true);
+                defaults.set("relay.presence", true);
+                defaults.set("relay.channel", "gtnchat");
+                defaults.set("relay.proxy-display", "跨服");
+                // 子服名到中文名的映射，跨服播报的前缀取这里
+                defaults.set("relay.server-display.tks", "天空树");
+                defaults.set("relay.server-display.sjd", "世界岛");
                 ChatGuard.writeDefaults(defaults);
                 provider.save(defaults, file);
             }
@@ -366,6 +416,18 @@ public final class AEMobileBridge extends Plugin implements Listener {
             tabListDebug = c.getBoolean("tab.debug", false);
             tabListFilter = c.getBoolean("tab.filter-backend", false);
             tabUseSuDisplay = c.getBoolean("tab.use-su-display", true);
+
+            relayPresence = c.getBoolean("relay.presence", true);
+            relayChannel = c.getString("relay.channel", "gtnchat");
+            proxyDisplay = c.getString("relay.proxy-display", "跨服");
+            serverDisplays.clear();
+            Configuration displays = c.getSection("relay.server-display");
+            for (String key : displays.getKeys()) {
+                Object v = displays.get(key);
+                if (v instanceof String && !((String) v).isEmpty()) {
+                    serverDisplays.put(key, (String) v);
+                }
+            }
             tabDelaysMs = parseDelays(c.get("tab.delays-ms"));
             // 旧配置键 tab.delay-ms 保持兼容：只有一个值时视为唯一一次下发
             if (c.get("tab.delays-ms") == null && c.get("tab.delay-ms") != null) {
@@ -575,7 +637,7 @@ public final class AEMobileBridge extends Plugin implements Listener {
                 }
                 if (tabRoster != null) tabRoster.putTeams(server, teams);
                 if (tabListDebug) {
-                    getLogger().info("[tab_teams] '" + server + "' 收到 " + teams.size() + " 条组名");
+                    getLogger().info("[tab_teams] '" + server + "' 收到 " + teams.size() + " 条: " + teams);
                 }
                 JsonObject out = new JsonObject();
                 out.addProperty("ok", true);

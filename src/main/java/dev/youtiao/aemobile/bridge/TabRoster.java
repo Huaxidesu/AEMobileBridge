@@ -183,8 +183,24 @@ final class TabRoster {
         }
 
         if (plugin.debugTab()) {
-            plugin.getLogger().info("[TabRoster] 已向 " + online.size() + " 名玩家推送（SU="
-                    + suCount(online) + "）");
+            StringBuilder sb = new StringBuilder("[TabRoster] 已向 " + online.size() + " 名玩家推送；");
+            for (ProxiedPlayer viewer : online) {
+                sb.append(' ').append(viewer.getName()).append('(').append(serverOf(viewer)).append(")=");
+                Map<String, String> m = sentTo.get(viewer.getName());
+                if (m == null || m.isEmpty()) {
+                    sb.append("空");
+                } else {
+                    sb.append('[');
+                    boolean first = true;
+                    for (String v : m.values()) {
+                        if (!first) sb.append(" | ");
+                        sb.append(v);
+                        first = false;
+                    }
+                    sb.append(']');
+                }
+            }
+            plugin.getLogger().info(sb.toString());
         }
     }
 
@@ -192,6 +208,11 @@ final class TabRoster {
         String viewerServer = serverOf(viewer);
         List<TabLabels.Entry> ordered = TabLabels.order(viewerServer, all);
         boolean useSu = plugin.useSuDisplay() && hasServerUtilities(viewer);
+        if (plugin.debugTab()) {
+            plugin.getLogger().info("[TabRoster] " + viewer.getName() + " useSu=" + useSu
+                    + " suEnabled=" + plugin.useSuDisplay()
+                    + " modList=" + (viewer.getModList() == null ? "null" : viewer.getModList().size()));
+        }
 
         // 1. S38：只放真实名。新玩家首次出现时加；已在列表里的每轮重发一次以刷新延迟。
         //
@@ -241,7 +262,8 @@ final class TabRoster {
             JsonObject players = new JsonObject();
             for (TabLabels.Entry e : ordered) {
                 boolean remote = !viewerServer.isEmpty() && !viewerServer.equals(e.server);
-                String label = TabLabels.label(e.team, e.teamColor, e.name, remote);
+                String voltage = voltageOf(e.server, e.name);
+                String label = TabLabels.label(e.team, e.teamColor, voltage, e.name, remote);
                 now.put(e.name, label);
                 if (!label.equals(prev.get(e.name))) {
                     JsonObject one = new JsonObject();
@@ -352,16 +374,51 @@ final class TabRoster {
         return n;
     }
 
-    /** @return {组名, 颜色码}；没有则两个空串 */
+    /**
+     * 取某个玩家在该子服的组名与队伍颜色。
+     *
+     * <p>子服上报的值格式是 {@code 组名 \t 颜色码 \t 电压}，这里只取前两段。
+     */
     private String[] teamOf(String server, String playerName) {
         if (server == null || playerName == null) return new String[]{"", ""};
         Map<String, String> teams = teamsByServer.get(server);
         if (teams == null) return new String[]{"", ""};
         String v = teams.get(playerName);
         if (v == null) return new String[]{"", ""};
-        int tab = v.indexOf('\t');
-        if (tab < 0) return new String[]{v, ""};
-        return new String[]{v.substring(0, tab), v.substring(tab + 1)};
+        String[] parts = v.split("\t", -1);
+        String team = parts.length > 0 ? parts[0] : "";
+        String color = parts.length > 1 ? parts[1] : "";
+        return new String[]{team, color};
+    }
+
+    /**
+     * 取某个玩家在该子服的电压标签（带颜色码）。
+     *
+     * <p>子服上报格式是 {@code 组名 \t 颜色码 \t 电压}，电压是第三段。
+     */
+    private String voltageOf(String server, String playerName) {
+        if (server == null || playerName == null) return "";
+        Map<String, String> teams = teamsByServer.get(server);
+        if (teams == null) return "";
+        String v = teams.get(playerName);
+        if (v == null) return "";
+        String[] parts = v.split("\t", -1);
+        return parts.length > 2 ? parts[2] : "";
+    }
+
+    /** 去掉 {@code §x} 颜色码，用于把远端电压灰化。 */
+    private static String stripColors(String s) {
+        if (s == null) return "";
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\u00a7' && i + 1 < s.length()) {
+                i++;
+                continue;
+            }
+            sb.append(c);
+        }
+        return sb.toString();
     }
 
     private static String serverOf(ProxiedPlayer p) {

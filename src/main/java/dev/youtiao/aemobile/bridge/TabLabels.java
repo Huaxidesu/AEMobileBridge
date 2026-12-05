@@ -41,30 +41,78 @@ final class TabLabels {
     private TabLabels() {}
 
     /**
-     * 拼一条 TAB 文案：{@code §<队伍色>[组名] §<本服/跨服色>玩家名}。
+     * 拼一条 TAB 文案：{@code §<队伍色>[组名] §<电压色>[电压] §<本服/跨服色>玩家名}。
+     *
+     * <p>电压放在玩家名前、组名后：组名标识「属于谁」，电压标识「玩到哪一档」，
+     * 两者都是前缀信息，玩家名保持在最后便于按名字扫视。
      *
      * @param team      组名（纯文本，可为空）
      * @param teamColor 队伍颜色码字符，如 {@code "b"}；空则沿用玩家名的颜色
+     * @param voltage   电压标签，已带 GT 原生颜色码（如 {@code §eHV}）；空则整段省略
      * @param name      真实玩家名
      * @param remote    该玩家是否与观察者不在同一子服
-     * @return 用于 {@code SU|TabUD} 的文案；组名为空时只剩玩家名
+     * @return 用于 {@code SU|TabUD} 的文案；组名与电压都为空时只剩玩家名
      */
-    static String label(String team, String teamColor, String name, boolean remote) {
+    static String label(String team, String teamColor, String voltage, String name, boolean remote) {
         String nameColor = remote ? COLOR_REMOTE : COLOR_SELF;
-        StringBuilder sb = new StringBuilder(32);
+        StringBuilder sb = new StringBuilder(40);
 
         if (team != null && !team.isEmpty()) {
-            String teamCode = sanitizeColor(teamColor);
+            // 跨服玩家的组名也要灰化：整条条目代表「别人服的人」，只有颜色统一成灰，
+            // 玩家才能一眼分出哪些人在自己这边。本服仍用队伍自己的颜色。
+            String teamCode = remote ? stripSection(nameColor) : sanitizeColor(teamColor);
             sb.append('\u00a7').append(teamCode.isEmpty() ? stripSection(nameColor) : teamCode);
             sb.append('[').append(sanitizeTeam(team)).append("] ");
-            sb.append('\u00a7').append(stripSection(nameColor));
-        } else {
-            sb.append(nameColor);
         }
+        if (voltage != null && !voltage.isEmpty()) {
+            // 电压自带 GT 的颜色码（如 §eHV）。颜色码必须放在方括号之前，
+            // 否则「[」会继承上一个颜色、只有「HV]」是彩色的 —— 看上去像括号被染色。
+            // 跨服玩家统一灰化：它反映的是那个人所在服的状态，不是本服的。
+            if (remote) {
+                sb.append("\u00a77[").append(stripColors(voltage)).append("] ");
+            } else {
+                String code = leadingColor(voltage);
+                sb.append(code).append('[').append(stripColors(voltage)).append("] ");
+            }
+        }
+        sb.append(nameColor);
         sb.append(name == null ? "" : name);
 
         String out = sb.toString();
         return out.length() <= MAX_LABEL_CHARS ? out : out.substring(0, MAX_LABEL_CHARS);
+    }
+
+    /**
+     * 取出字符串开头的颜色码，形如 {@code §e}。
+     *
+     * <p>GT 的高阶电压带样式（如 {@code §2§nUV} 是绿色+下划线），因此要把开头
+     * 连续的 {@code §x} 全部取出来，只取第一个会丢掉下划线/粗体。
+     * 没有颜色码时返回空串。
+     */
+    private static String leadingColor(String s) {
+        if (s == null || s.isEmpty()) return "";
+        StringBuilder out = new StringBuilder(6);
+        int i = 0;
+        while (i + 1 < s.length() && s.charAt(i) == '\u00a7') {
+            out.append(s, i, i + 2);
+            i += 2;
+        }
+        return out.toString();
+    }
+
+    /** 去掉 {@code §x} 颜色码。 */
+    private static String stripColors(String s) {
+        if (s == null) return "";
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\u00a7' && i + 1 < s.length()) {
+                i++;
+                continue;
+            }
+            sb.append(c);
+        }
+        return sb.toString();
     }
 
     /**
