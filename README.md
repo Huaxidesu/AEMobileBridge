@@ -93,6 +93,17 @@ TCP 一行一个 JSON：
 | `tab_probe` | 故意发一段坏 JSON，客户端会打印 `Failed to parse SU|TabHF packet`，用来确认信道是否连通 | `{"ok":true,"probed":N,"payload":"..."}` |
 | `chat_guard` | 查看超长聊天守卫的配置与计数；带 `"enabled":true/false` 时同时修改开关（只在内存，BC 重启失效） | `{"ok":true,"enabled":true,"maxLength":500,"split":true,"notify":true,"overLong":0,"splitMessages":0,"segments":0,"truncated":0,"rejectedCommands":0}` |
 
+## 默认子服绑定
+
+| 命令 | 效果 |
+|---|---|
+| `/bind sjd` | 将 `sjd` 设为自己的默认子服，下次登录时生效。再次绑定会替换原设置 |
+| `/unbind` | 清除自己的绑定，下次登录恢复代理原有选服规则 |
+
+子服名称取自 BC 的 `servers` 配置。玩家只能绑定自己有权进入的子服。绑定只影响首次连接，玩家在线时仍可正常切服。显式设置的 `forced_hosts` 入口保留指定的子服。普通入口在绑定目标被移除、进入权限被撤回或目标正在维护时沿用代理原有选服规则。绑定子服连接失败时，由 BC 按自身配置处理回退。
+
+绑定按玩家 UUID 保存在插件数据目录的 `server-bindings.properties` 中。同一代理的多个入口共享绑定，重启后自动恢复。多个独立代理各自保存。文件损坏或不可读时，代理沿用原有选服规则，绑定命令会提示存储不可用。
+
 ## 子服维护联动
 
 在代理的 Bridge 配置中，按 BC 子服名配置独立密钥。未配置时，现有登录和切服行为保持原样。

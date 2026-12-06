@@ -99,6 +99,10 @@ final class MaintenanceGate {
         return closed.get(name);
     }
 
+    boolean isBlocked(String name) {
+        return blockedMessage(name) != null;
+    }
+
     void onConnect(ServerConnectEvent event) {
         if (event.isCancelled() || event.getTarget() == null) return;
         String message = blockedMessage(event.getTarget().getName());

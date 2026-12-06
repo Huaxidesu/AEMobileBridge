@@ -70,6 +70,7 @@ public final class AEMobileBridge extends Plugin implements Listener {
 
     private final Map<String, String> maintenanceTokens = new HashMap<>();
     private MaintenanceGate maintenance;
+    private ServerBindings serverBindings;
     private final ChatGuard chatGuard = new ChatGuard(this);
     private final Map<String, long[]> rate = new ConcurrentHashMap<String, long[]>();
     private final Set<String> offlinePermissions = new HashSet<String>();
@@ -168,6 +169,10 @@ public final class AEMobileBridge extends Plugin implements Listener {
             tabRoster = new TabRoster(this);
             tabRoster.start();
         }
+        serverBindings = new ServerBindings(getDataFolder().toPath().resolve("server-bindings.properties"),
+                getProxy()::getServerInfo, maintenance::isBlocked, getLogger());
+        getProxy().getPluginManager().registerCommand(this, serverBindings.bindCommand());
+        getProxy().getPluginManager().registerCommand(this, serverBindings.unbindCommand());
         getProxy().getPluginManager().registerListener(this, this);
         startServer();
         getLogger().info("AEMobileBridge listening on " + bind + ":" + port
@@ -185,6 +190,7 @@ public final class AEMobileBridge extends Plugin implements Listener {
             }
         }
         try {
+            getProxy().getPluginManager().unregisterCommands(this);
             getProxy().getPluginManager().unregisterListener(this);
         } catch (Throwable ignored) {
         }
@@ -198,6 +204,7 @@ public final class AEMobileBridge extends Plugin implements Listener {
 
     @EventHandler(priority = EventPriority.HIGHEST)
     public void onServerConnect(ServerConnectEvent event) {
+        serverBindings.onConnect(event);
         maintenance.onConnect(event);
     }
 
@@ -220,6 +227,7 @@ public final class AEMobileBridge extends Plugin implements Listener {
     /** 玩家断开：清掉 TAB 记录，避免下次同名重进时沿用旧状态。 */
     @EventHandler
     public void onDisconnect(PlayerDisconnectEvent event) {
+        serverBindings.onDisconnect(event.getPlayer());
         if (tabRoster != null) tabRoster.forget(event.getPlayer());
         presence.onQuit(event.getPlayer());
     }
@@ -232,6 +240,7 @@ public final class AEMobileBridge extends Plugin implements Listener {
      */
     @EventHandler
     public void onPostLogin(final PostLoginEvent event) {
+        serverBindings.onLogin(event.getPlayer());
         chatGuard.inject(event.getPlayer());
         if (tabRoster != null) tabRoster.takeOver(event.getPlayer());
     }
