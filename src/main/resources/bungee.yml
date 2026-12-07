@@ -1,5 +1,5 @@
 name: HorizonBridge
 main: dev.dsmnh.horizon.bridge.HorizonBridge
-version: 1.3.0
+version: 1.5.0
 author: dsmnh
-description: 代理侧通用命令桥、TAB 样式下发与节点平面对齐钩子
+description: 代理侧通用命令桥、TAB 样式与跨服名单、维护拦截、默认子服绑定、节点平面对齐钩子

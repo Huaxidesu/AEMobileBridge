@@ -9,14 +9,18 @@ import com.google.gson.JsonPrimitive;
 import net.md_5.bungee.api.ProxyServer;
 import net.md_5.bungee.api.config.ServerInfo;
 import net.md_5.bungee.api.connection.ProxiedPlayer;
+import net.md_5.bungee.api.event.PlayerDisconnectEvent;
 import net.md_5.bungee.api.event.PostLoginEvent;
 import net.md_5.bungee.api.event.ServerConnectedEvent;
+import net.md_5.bungee.api.event.ServerConnectEvent;
+import net.md_5.bungee.api.event.ServerSwitchEvent;
 import net.md_5.bungee.api.plugin.Listener;
 import net.md_5.bungee.api.plugin.Plugin;
 import net.md_5.bungee.config.Configuration;
 import net.md_5.bungee.config.ConfigurationProvider;
 import net.md_5.bungee.config.YamlConfiguration;
 import net.md_5.bungee.event.EventHandler;
+import net.md_5.bungee.event.EventPriority;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -30,6 +34,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -63,6 +68,13 @@ public final class HorizonBridge extends Plugin implements Listener {
     private static final int DEFAULT_PORT = 44445;
     private static final int DEFAULT_CAPTURE_MS = 800;
 
+    private final Map<String, String> maintenanceTokens = new HashMap<>();
+    private MaintenanceGate maintenance;
+    /** 维护联动总开关，配置项 {@code maintenance.enabled}。 */
+    private boolean maintenanceEnabled = true;
+    private ServerBindings serverBindings;
+    /** 默认子服绑定总开关，配置项 {@code bind.enabled}。 */
+    private boolean bindEnabled = true;
     private final ChatGuard chatGuard = new ChatGuard(this);
     private final NodePlaneReporter nodePlaneReporter = new NodePlaneReporter(this);
     private final Map<String, long[]> rate = new ConcurrentHashMap<String, long[]>();
@@ -77,6 +89,62 @@ public final class HorizonBridge extends Plugin implements Listener {
     private int defaultCaptureMs = DEFAULT_CAPTURE_MS;
 
     private boolean tabEnabled = true;
+    /** TAB 玩家列表跨服汇总；{@code tabListGlobal} 关闭时为 null。 */
+    private TabRoster tabRoster;
+    /** 是否把全代理玩家汇总到 TAB 列表里（本机 HexaCord 未实现 tab_list，只能自己做）。 */
+    private boolean tabListGlobal = true;
+    /** TAB 名单刷新间隔，配置项 {@code tab.labels.refresh-ms}。 */
+    private int tabLabelsRefreshMs = TabRoster.DEFAULT_REFRESH_MS;
+    /** TAB 汇总的诊断日志开关，默认关闭，避免每 5 秒刷一行。 */
+    private boolean tabListDebug;
+    /** 下游 S38 拦截开关，默认关闭（BungeeCord 自己就会取消后端 S38）。 */
+    private boolean tabListFilter;
+    /**
+     * 是否用 ServerUtilities 的 {@code SU|TabUD} 通道下发 TAB 文案与排序。
+     *
+     * <p>关掉后只显示真实玩家名（没有队伍名、没有跨服灰白区分），但不会掉线 ——
+     * 这是出问题时的回滚开关。
+     */
+    private boolean tabUseSuDisplay = true;
+    /** 给 TabRoster 读的诊断开关。 */
+    boolean debugTab() {
+        return tabListDebug;
+    }
+
+    /** 给 TabRoster 读：是否启用 SU 显示名通道。 */
+    boolean useSuDisplay() {
+        return tabUseSuDisplay;
+    }
+
+    /** 玩家进出子服的跨服播报。 */
+    private final PresenceRelay presence = new PresenceRelay(this);
+    /** 是否把玩家进出同步到其它子服。 */
+    private boolean relayPresence = true;
+    /** 跨服帧走的子通道名，必须与子服聊天模组（HorizonChat）的 relay.channel 一致。 */
+    private String relayChannel = "gtnchat";
+    /** 子服名 → 中文显示名，用于跨服播报的前缀。 */
+    private final Map<String, String> serverDisplays = new HashMap<String, String>();
+    /** 代理自己生成的播报用什么前缀（玩家进出没有具体子服归属）。 */
+    private String proxyDisplay = "跨服";
+
+    boolean relayPresence() {
+        return relayPresence;
+    }
+
+    String relayChannel() {
+        return relayChannel;
+    }
+
+    String proxyDisplayName() {
+        return proxyDisplay;
+    }
+
+    /** 子服名对应的中文名，没配置时退回子服名本身。 */
+    String serverDisplayName(String serverName) {
+        if (serverName == null) return "";
+        String v = serverDisplays.get(serverName);
+        return v == null || v.isEmpty() ? serverName : v;
+    }
     /** 进服后按这些毫秒数逐次下发，跨过 Forge 的 FML 握手窗口（握手期间自定义负载会被丢掉）。 */
     private int[] tabDelaysMs = {2500, 5000, 8000, 12000, 18000, 26000};
     private String tabHeader = DEFAULT_TAB_HEADER;
@@ -96,15 +164,32 @@ public final class HorizonBridge extends Plugin implements Listener {
     @Override
     public void onEnable() {
         loadConfig();
-        startServer();
+        maintenance = new MaintenanceGate(getDataFolder().toPath().resolve("maintenance.properties"),
+                maintenanceTokens, secret, name -> {
+                    ServerInfo server = getProxy().getServerInfo(name);
+                    return server == null ? null : server.getName();
+                }, getLogger());
         if (tabEnabled) {
             getProxy().registerChannel(TAB_CHANNEL);
         }
+        if (tabListGlobal) {
+            tabRoster = new TabRoster(this, tabLabelsRefreshMs);
+            tabRoster.start();
+        }
+        serverBindings = new ServerBindings(getDataFolder().toPath().resolve("server-bindings.properties"),
+                getProxy()::getServerInfo, name -> maintenanceEnabled && maintenance.isBlocked(name), getLogger());
+        if (bindEnabled) {
+            getProxy().getPluginManager().registerCommand(this, serverBindings.bindCommand());
+            getProxy().getPluginManager().registerCommand(this, serverBindings.unbindCommand());
+        }
         getProxy().getPluginManager().registerListener(this, this);
+        startServer();
         nodePlaneReporter.reportAsync();
         getLogger().info("HorizonBridge listening on " + bind + ":" + port
                 + " commands=" + allowedCommands + " prefixes=" + prefixes
-                + " tabEnabled=" + tabEnabled + " chatGuard=" + chatGuard.isEnabled());
+                + " tabEnabled=" + tabEnabled + " tabListGlobal=" + tabListGlobal
+                + " maintenance=" + maintenanceEnabled + " bind=" + bindEnabled
+                + " chatGuard=" + chatGuard.isEnabled());
     }
 
     @Override
@@ -117,6 +202,7 @@ public final class HorizonBridge extends Plugin implements Listener {
             }
         }
         try {
+            getProxy().getPluginManager().unregisterCommands(this);
             getProxy().getPluginManager().unregisterListener(this);
         } catch (Throwable ignored) {
         }
@@ -128,6 +214,42 @@ public final class HorizonBridge extends Plugin implements Listener {
         }
     }
 
+    /**
+     * 首次连接：先按绑定改写目标，再判断该目标是否处于维护。
+     *
+     * <p>顺序不可颠倒：先由维护拦截取消事件，绑定改写就没有意义；
+     * 反之绑定把玩家导向其他子服后，仍需按实际目标重新判断维护状态。
+     */
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void onServerConnect(ServerConnectEvent event) {
+        if (bindEnabled) serverBindings.onConnect(event);
+        if (maintenanceEnabled) maintenance.onConnect(event);
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void onServerSwitch(ServerSwitchEvent event) {
+        if (maintenanceEnabled) maintenance.onSwitch(event.getPlayer());
+    }
+
+    /**
+     * 玩家连上子服：这里才知道他进了哪台服，用于区分首次进网络与服间切换。
+     *
+     * <p>用 {@code ServerConnectedEvent} 而不是 {@code ServerSwitchEvent}：后者在
+     * 切换流程中途触发，此时 {@code getServer()} 可能还是旧的。
+     */
+    @EventHandler
+    public void onServerConnectedForPresence(final ServerConnectedEvent event) {
+        presence.onConnected(event.getPlayer(), event.getServer() == null ? null : event.getServer().getInfo());
+    }
+
+    /** 玩家断开：清掉 TAB 记录，避免下次同名重进时沿用旧状态。 */
+    @EventHandler
+    public void onDisconnect(PlayerDisconnectEvent event) {
+        if (bindEnabled) serverBindings.onDisconnect(event.getPlayer());
+        if (tabRoster != null) tabRoster.forget(event.getPlayer());
+        presence.onQuit(event.getPlayer());
+    }
+
     // ------------------------------------------------------------ tab listener
 
     /**
@@ -136,7 +258,9 @@ public final class HorizonBridge extends Plugin implements Listener {
      */
     @EventHandler
     public void onPostLogin(final PostLoginEvent event) {
+        if (bindEnabled) serverBindings.onLogin(event.getPlayer());
         chatGuard.inject(event.getPlayer());
+        if (tabRoster != null) tabRoster.takeOver(event.getPlayer());
     }
 
     /**
@@ -152,6 +276,20 @@ public final class HorizonBridge extends Plugin implements Listener {
         // 切服只重建代理到子服的管道，玩家到代理的连接不变；此处补充调用用于覆盖
         // 管道被其他插件重建的情况，重复注入由幂等检查拦下。
         chatGuard.inject(event.getPlayer());
+        if (tabRoster != null && !tabListGlobal) {
+            final ProxiedPlayer p = event.getPlayer();
+            // 略等一会儿再推：此时 FML 握手尚未结束，太早发会被客户端丢弃。
+            getProxy().getScheduler().schedule(this, new Runnable() {
+                @Override
+                public void run() {
+                    if (!p.isConnected()) return;
+                    try {
+                        tabRoster.refreshAll();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }, 3000L, TimeUnit.MILLISECONDS);
+        }
         if (!tabEnabled) return;
         final ProxiedPlayer player = event.getPlayer();
         final String serverName = event.getServer() != null && event.getServer().getInfo() != null
@@ -257,7 +395,8 @@ public final class HorizonBridge extends Plugin implements Listener {
             ConfigurationProvider provider = ConfigurationProvider.getProvider(YamlConfiguration.class);
             if (!file.isFile()) {
                 Configuration defaults = new Configuration();
-                defaults.set("bind", "127.0.0.1");
+                defaults.set("bind.host", "127.0.0.1");
+                defaults.set("bind.enabled", true);
                 defaults.set("port", DEFAULT_PORT);
                 defaults.set("secret", DEFAULT_SECRET);
                 defaults.set("capture-ms", DEFAULT_CAPTURE_MS);
@@ -271,12 +410,26 @@ public final class HorizonBridge extends Plugin implements Listener {
                 defaults.set("tab.prefer-server-config", true);
                 defaults.set("tab.header", DEFAULT_TAB_HEADER);
                 defaults.set("tab.footer", DEFAULT_TAB_FOOTER);
+                defaults.set("tab.global-list", true);
+                defaults.set("tab.use-su-display", true);
+                // TAB 名单的文案模板与刷新间隔；缺省值即内置格式
+                defaults.set("tab.labels.refresh-ms", TabRoster.DEFAULT_REFRESH_MS);
+                defaults.set("tab.labels.team-template", TabLabels.DEFAULT_TEAM_TEMPLATE);
+                defaults.set("tab.labels.voltage-template", TabLabels.DEFAULT_VOLTAGE_TEMPLATE);
+                defaults.set("maintenance.enabled", true);
+                defaults.set("maintenance.tokens", new HashMap<String, String>());
+                defaults.set("relay.presence", true);
+                defaults.set("relay.channel", "gtnchat");
+                defaults.set("relay.proxy-display", "跨服");
+                // 子服名到中文名的映射，跨服播报的前缀取这里
+                defaults.set("relay.server-display.tks", "天空树");
+                defaults.set("relay.server-display.sjd", "世界岛");
                 ChatGuard.writeDefaults(defaults);
                 NodePlaneReporter.writeDefaults(defaults);
                 provider.save(defaults, file);
             }
             Configuration c = provider.load(file);
-            bind = c.getString("bind", "127.0.0.1");
+            applyBindConfig(c);
             port = c.getInt("port", DEFAULT_PORT);
             secret = c.getString("secret", DEFAULT_SECRET);
             defaultCaptureMs = c.getInt("capture-ms", DEFAULT_CAPTURE_MS);
@@ -291,6 +444,25 @@ public final class HorizonBridge extends Plugin implements Listener {
             offlinePermissions.addAll(c.getStringList("offline-permissions"));
 
             tabEnabled = c.getBoolean("tab.enabled", true);
+            // 本机 HexaCord 没实现 tab_list：只解析配置、不实例化 Global/GlobalPing，
+            // tabListHandler 恒为 ServerUnique，TAB 只显示当前子服的人。
+            // 因此默认由本插件汇总全代理玩家，见 TabRoster。
+            tabListGlobal = c.getBoolean("tab.global-list", true);
+            tabListDebug = c.getBoolean("tab.debug", false);
+            tabListFilter = c.getBoolean("tab.filter-backend", false);
+            tabUseSuDisplay = c.getBoolean("tab.use-su-display", true);
+
+            relayPresence = c.getBoolean("relay.presence", true);
+            relayChannel = c.getString("relay.channel", "gtnchat");
+            proxyDisplay = c.getString("relay.proxy-display", "跨服");
+            serverDisplays.clear();
+            Configuration displays = c.getSection("relay.server-display");
+            for (String key : displays.getKeys()) {
+                Object v = displays.get(key);
+                if (v instanceof String && !((String) v).isEmpty()) {
+                    serverDisplays.put(key, (String) v);
+                }
+            }
             tabDelaysMs = parseDelays(c.get("tab.delays-ms"));
             // 旧配置键 tab.delay-ms 保持兼容：只有一个值时视为唯一一次下发
             if (c.get("tab.delays-ms") == null && c.get("tab.delay-ms") != null) {
@@ -301,10 +473,43 @@ public final class HorizonBridge extends Plugin implements Listener {
             tabFooter = c.getString("tab.footer", DEFAULT_TAB_FOOTER);
             chatGuard.configure(c);
             nodePlaneReporter.configure(c);
+
+            // 维护联动：总开关缺省开启；未配置 maintenance.tokens 时不会拦截任何子服。
+            maintenanceEnabled = c.getBoolean("maintenance.enabled", true);
+            maintenanceTokens.clear();
+            Configuration tokens = c.getSection("maintenance.tokens");
+            for (String name : tokens.getKeys()) {
+                Object value = tokens.get(name);
+                maintenanceTokens.put(name, value instanceof String ? (String) value : null);
+            }
+            // 默认子服绑定：关闭后不注册 /bind、/unbind，也不改写首次连接的目标。
+            bindEnabled = c.getBoolean("bind.enabled", true);
+            // TAB 名单：刷新间隔与两条文案模板，缺省值即内置格式。
+            tabLabelsRefreshMs = Math.max(500, c.getInt("tab.labels.refresh-ms", TabRoster.DEFAULT_REFRESH_MS));
+            TabLabels.configure(c.getString("tab.labels.team-template", ""),
+                    c.getString("tab.labels.voltage-template", ""));
         } catch (Throwable t) {
             getLogger().warning("config load failed, using defaults: " + t);
             allowedCommands.add("music");
         }
+    }
+
+    /**
+     * 读取监听地址与绑定开关。
+     *
+     * <p>支持两种写法：标量 {@code bind: 127.0.0.1}（旧配置，只指定监听地址）与段式
+     * {@code bind.host} / {@code bind.enabled}。标量写法下绑定开关取缺省值 true。
+     */
+    private void applyBindConfig(Configuration c) {
+        Object raw = c.get("bind");
+        if (raw instanceof Configuration) {
+            Configuration section = (Configuration) raw;
+            bind = section.getString("host", "127.0.0.1");
+            bindEnabled = section.getBoolean("enabled", true);
+            return;
+        }
+        bind = c.getString("bind", "127.0.0.1");
+        bindEnabled = true;
     }
 
     private static int[] parseDelays(Object raw) {
@@ -381,7 +586,7 @@ public final class HorizonBridge extends Plugin implements Listener {
                         new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8), true);
                 String line = reader.readLine();
                 if (line == null) return;
-                JsonObject response = handle(line);
+                JsonObject response = handle(line, socket.getInetAddress().isLoopbackAddress());
                 writer.println(GSON.toJson(response));
             } catch (Throwable t) {
                 getLogger().warning("request failed: " + t);
@@ -396,10 +601,15 @@ public final class HorizonBridge extends Plugin implements Listener {
 
     // ------------------------------------------------------------ handle
 
-    private JsonObject handle(String line) {
+    private JsonObject handle(String line, boolean loopback) {
         try {
             JsonObject req = new JsonParser().parse(line).getAsJsonObject();
             String op = str(req, "op").trim().toLowerCase(Locale.ROOT);
+
+            if ("maintenance_set".equals(op) || "maintenance_status".equals(op)) {
+                if (!maintenanceEnabled) return error("MAINTENANCE_DISABLED");
+                return maintenance.handle(op, req, loopback);
+            }
 
             String givenSecret = str(req, "secret");
             if (secret != null && !secret.isEmpty() && !secret.equals(givenSecret)) {
@@ -445,6 +655,10 @@ public final class HorizonBridge extends Plugin implements Listener {
                     suTabByServer.put(server, new String[]{
                             h == null || h.isEmpty() ? null : h,
                             f == null || f.isEmpty() ? null : f});
+                    if (tabListDebug) {
+                        getLogger().info("[tab_source] 缓存 '" + server + "' header="
+                                + (h == null ? -1 : h.length()) + " footer=" + (f == null ? -1 : f.length()));
+                    }
                 }
                 int count = 0;
                 for (ProxiedPlayer p : getProxy().getPlayers()) {
@@ -460,6 +674,40 @@ public final class HorizonBridge extends Plugin implements Listener {
                 out.addProperty("synced", count);
                 out.addProperty("header", h == null ? "" : h);
                 out.addProperty("footer", f == null ? "" : f);
+                return out;
+            }
+
+            if ("tab_teams".equals(op)) {
+                // 子服上报「玩家名 → 组名\t颜色码」。队伍数据在子服的 ServerUtilities 里，
+                // 代理是独立进程读不到，只能这样带过来。
+                String server = str(req, "server").trim();
+                int sourcePort = req.has("port") ? req.get("port").getAsInt() : 0;
+                if (server.isEmpty() && sourcePort > 0) {
+                    server = serverNameOfPort(sourcePort);
+                }
+                if (server.isEmpty()) {
+                    JsonObject out = new JsonObject();
+                    out.addProperty("ok", false);
+                    out.addProperty("error", "无法确定子服名");
+                    return out;
+                }
+                Map<String, String> teams = new java.util.LinkedHashMap<String, String>();
+                if (req.has("teams") && req.get("teams").isJsonObject()) {
+                    for (Map.Entry<String, JsonElement> e : req.getAsJsonObject("teams").entrySet()) {
+                        String name = e.getKey();
+                        String team = e.getValue() == null || e.getValue().isJsonNull()
+                                ? "" : e.getValue().getAsString();
+                        if (team != null && !team.isEmpty()) teams.put(name, team);
+                    }
+                }
+                if (tabRoster != null) tabRoster.putTeams(server, teams);
+                if (tabListDebug) {
+                    getLogger().info("[tab_teams] '" + server + "' 收到 " + teams.size() + " 条: " + teams);
+                }
+                JsonObject out = new JsonObject();
+                out.addProperty("ok", true);
+                out.addProperty("server", server);
+                out.addProperty("count", teams.size());
                 return out;
             }
 
