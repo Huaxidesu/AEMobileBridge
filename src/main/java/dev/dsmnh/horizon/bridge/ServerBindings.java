@@ -1,4 +1,4 @@
-package dev.youtiao.aemobile.bridge;
+package dev.dsmnh.horizon.bridge;
 
 import net.md_5.bungee.api.CommandSender;
 import net.md_5.bungee.api.chat.BaseComponent;
@@ -185,7 +185,7 @@ final class ServerBindings {
         Path temp = Files.createTempFile(file.getParent(), "server-bindings-", ".tmp");
         try {
             try (FileChannel channel = FileChannel.open(temp, StandardOpenOption.WRITE)) {
-                entries.store(Channels.newOutputStream(channel), "AEMobileBridge default servers");
+                entries.store(Channels.newOutputStream(channel), "HorizonBridge default servers");
                 channel.force(true);
             }
             Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);

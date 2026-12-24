@@ -1,4 +1,4 @@
-package dev.youtiao.aemobile.bridge;
+package dev.dsmnh.horizon.bridge;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -9,10 +9,10 @@ import java.util.List;
  * <p>沿用 {@link MaintenanceGateTest} 的做法：不引入测试框架，一个 {@code main}，
  * 用 {@code check} 断言，直接 {@code javac} + {@code java} 跑。
  *
- * <p>跑法（在 AEMobileBridge 目录）：
+ * <p>跑法（在 HorizonBridge 目录）：
  * <pre>
  * javac -encoding UTF-8 -cp build/classes -d build/tests tests/TabLabelsTest.java
- * java -cp build/classes;build/tests dev.youtiao.aemobile.bridge.TabLabelsTest
+ * java -cp build/classes;build/tests dev.dsmnh.horizon.bridge.TabLabelsTest
  * </pre>
  */
 public final class TabLabelsTest {

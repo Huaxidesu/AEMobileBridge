@@ -1,10 +1,10 @@
-package dev.youtiao.aemobile.bridge;
+package dev.dsmnh.horizon.bridge;
 
 import net.md_5.bungee.api.ProxyServer;
 import net.md_5.bungee.api.config.ServerInfo;
 import net.md_5.bungee.api.connection.ProxiedPlayer;
 
-import java.util.Map;
+import java.util.function.Supplier;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
@@ -26,10 +26,16 @@ final class PresenceRelay {
     /** 玩家当前所在子服，用于判断是首次进网络还是切服。 */
     private final ConcurrentMap<String, String> lastServer = new ConcurrentHashMap<String, String>();
 
-    private final AEMobileBridge plugin;
+    private final HorizonBridge plugin;
+    private final Supplier<Iterable<ServerInfo>> servers;
 
-    PresenceRelay(AEMobileBridge plugin) {
+    PresenceRelay(HorizonBridge plugin) {
+        this(plugin, () -> ProxyServer.getInstance().getServers().values());
+    }
+
+    PresenceRelay(HorizonBridge plugin, Supplier<Iterable<ServerInfo>> servers) {
         this.plugin = plugin;
+        this.servers = servers;
     }
 
     /** 玩家连上某个子服：首次进网络或服间切换。 */
@@ -38,7 +44,6 @@ final class PresenceRelay {
         String name = player.getName();
         String previous = lastServer.put(name, target.getName());
 
-        String display = displayOf(target.getName());
         String text;
         if (previous == null) {
             // 首次进网络：其它服看到「加入了游戏」
@@ -47,7 +52,7 @@ final class PresenceRelay {
             // 同服重连（断线重进），不播
             return;
         } else {
-            text = "\u00a77" + name + " 从 " + displayOf(previous) + " 切换至 " + display;
+            text = "\u00a77" + name + " 从 " + displayOf(previous) + " 切换至 " + displayOf(target.getName());
         }
         broadcastExcept(target.getName(), text);
     }
@@ -72,10 +77,11 @@ final class PresenceRelay {
         String channel = plugin.relayChannel();
         if (channel == null || channel.isEmpty()) return;
 
-        byte[] frame = buildFrame(text);
+        // 排除的子服即事件发生服：进入或切换时为目标服，退出时为最后所在服。
+        byte[] frame = buildFrame(displayOf(except), text);
         if (frame == null) return;
 
-        for (ServerInfo info : ProxyServer.getInstance().getServers().values()) {
+        for (ServerInfo info : servers.get()) {
             if (info.getName().equals(except)) continue;
             boolean hasPlayers = false;
             for (ProxiedPlayer p : info.getPlayers()) {
@@ -100,7 +106,7 @@ final class PresenceRelay {
      * + 序号 + 载荷}。代理没有模组的类，只能在这里按格式手写。协议号写 1 ——
      * 这是「帧结构版本」，跨服广播从 1.4.2 起就存在，子服读到协议 1 一定认。
      */
-    private byte[] buildFrame(String text) {
+    private byte[] buildFrame(String sourceDisplay, String text) {
         try {
             java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream(96);
             java.io.DataOutputStream out = new java.io.DataOutputStream(bos);
@@ -108,7 +114,7 @@ final class PresenceRelay {
             out.writeByte(1);                          // relay.protocol
             out.writeByte(8);                          // TYPE_BROADCAST
             out.writeUTF("proxy");                     // 来源 id：代理没有 server.id
-            out.writeUTF(plugin.proxyDisplayName());   // 来源显示名，接收端当前缀用
+            out.writeUTF(sourceDisplay);               // 接收端以事件发生服的显示名为前缀
             out.writeLong(System.nanoTime());          // 序号，仅用于去重
             out.writeUTF(text);
             out.flush();

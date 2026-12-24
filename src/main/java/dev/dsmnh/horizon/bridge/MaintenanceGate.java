@@ -1,4 +1,4 @@
-package dev.youtiao.aemobile.bridge;
+package dev.dsmnh.horizon.bridge;
 
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -196,7 +196,7 @@ final class MaintenanceGate {
             entries.putAll(next);
             try (FileChannel channel = FileChannel.open(temp, StandardOpenOption.WRITE)) {
                 // Properties 会转义非 ASCII 字符，所写内容可由原有 UTF-8 读取路径恢复。
-                entries.store(Channels.newOutputStream(channel), "AEMobileBridge maintenance state");
+                entries.store(Channels.newOutputStream(channel), "HorizonBridge maintenance state");
                 channel.force(true);
             }
             Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);

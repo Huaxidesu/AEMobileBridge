@@ -1,12 +1,12 @@
-# AEMobileBridge
+# HorizonBridge
 
 | 仓库 | 是什么 |
 |---|---|
-| [AEMobile](https://github.com/Huaxidesu/AEMobile) | 服务端 mod：AE 监控器、TCP 服务、图标导出命令 |
-| [AEMobileApp](https://github.com/Huaxidesu/AEMobileApp) | 手机端 App：AE 监控、物品 / 流体 / 源质终端、公屏聊天 |
-| [AEMobileIcoOutput](https://github.com/Huaxidesu/AEMobileIcoOutput) | 图标库维护包：导出、建库、出包脚本 |
-| **[AEMobileBridge](https://github.com/Huaxidesu/AEMobileBridge)** | 代理插件（本仓库）：App 命令桥、TAB 样式下发、超长聊天守卫 |
-| [AEMobileChat](https://github.com/Huaxidesu/AEMobileChat) | 聊天增强与跨服转发 mod：富文本格式化、跨服转发、成就公告 |
+| [Horizon](https://github.com/Huaxidesu/Horizon) | 服务端 mod：AE 监控器、TCP 服务、图标导出命令 |
+| [HorizonApp](https://github.com/Huaxidesu/HorizonApp) | 手机端 App：AE 监控、物品 / 流体 / 源质终端、公屏聊天 |
+| [HorizonIcoOutput](https://github.com/Huaxidesu/HorizonIcoOutput) | 图标库维护包：导出、建库、出包脚本 |
+| **[HorizonBridge](https://github.com/Huaxidesu/HorizonBridge)** | 代理插件（本仓库）：App 命令桥、TAB 样式下发、超长聊天守卫 |
+| [HorizonChat](https://github.com/Huaxidesu/HorizonChat) | 聊天增强与跨服转发 mod：富文本格式化、跨服转发、成就公告 |
 
 代理侧**通用命令桥**：后端 mod 把「以某个玩家身份执行一条代理命令」的请求发过来，本插件执行并把命令返回的聊天**只回给 App**，不发公屏。
 
@@ -20,9 +20,11 @@
 
 ## 部署
 
-1. 把 `AEMobileBridge.jar` 放进 BC 的 `plugins/`；
+1. 把 `HorizonBridge.jar` 放进 BC 的 `plugins/`；
 2. 重启 BungeeCord（或重载插件）；
-3. 编辑 `plugins/AEMobileBridge/config.yml`：
+3. 编辑 `plugins/HorizonBridge/config.yml`：
+
+> 2.0.0 起插件名与主类改为 `HorizonBridge`，构建产物为 `HorizonBridge.jar`。首次启动会自动把旧 `plugins/AEMobileBridge/` 数据目录迁到 `plugins/HorizonBridge/`（包含配置、绑定、维护密钥与状态）；若两个目录同时存在，会保留旧目录并只用新目录，日志给出告警。业务端口、密钥与协议字段不变。
 
 ```yaml
 bind: 127.0.0.1          # BC 和后端同机；分开部署时改 0.0.0.0 并加防火墙
@@ -46,7 +48,7 @@ tab:
   enabled: true
   # 玩家进子服后按这些毫秒数逐次下发；FML 握手完成前的自定义负载会被客户端丢弃，因此需要重发
   delays-ms: [2500, 5000, 8000, 12000, 18000, 26000]
-  # 优先用子服 ServerUtilities 上报的 tab.headerText/footerText（AEMobile 3.5.1+ 会自动上报）
+  # 优先用子服 ServerUtilities 上报的 tab.headerText/footerText（Horizon 3.5.1+ 会自动上报）
   prefer-server-config: true
   # 下面两项只是缺省/覆盖，内置默认值是中性的；真正的文案放在 SU 配置里
   header: "&b&l{ONLINE} &7位冒险者在线"    # 支持 \n 换行、& 颜色码
@@ -86,7 +88,7 @@ TCP 一行一个 JSON：
 
 | op | 作用 | 返回 |
 |---|---|---|
-| `tab_source` | **后端上报**：AEMobile 把本服 `serverutilities.cfg` 的 `tab.headerText/footerText` 发上来，带 `port`（本服 `server.properties` 端口）由代理反查子服名，也可直接传 `server` 指定；不带 `header`/`footer` 表示清除该缓存 | `{"ok":true,"server":"mgl","synced":N}` |
+| `tab_source` | **后端上报**：Horizon 把本服 `serverutilities.cfg` 的 `tab.headerText/footerText` 发上来，带 `port`（本服 `server.properties` 端口）由代理反查子服名，也可直接传 `server` 指定；不带 `header`/`footer` 表示清除该缓存 | `{"ok":true,"server":"mgl","synced":N}` |
 | `tab_sync` | 立刻给所有在线玩家重发一次页眉页脚 | `{"ok":true,"synced":N}` |
 | `tab_status` | 查看开关、下发档位、当前生效的文案，以及各子服上报的原文 | `{"ok":true,"enabled":true,"delays":[...],"header":"...","footer":"...","hasOverride":false,"serverSources":{...}}` |
 | `tab_set` | 临时覆盖文案，可传 `header` / `footer`；**只在内存里**，BC 重启失效，传空串表示清除 | `{"ok":true,"synced":N,"hasOverride":true}` |
@@ -127,13 +129,13 @@ maintenance:
 
 维护状态在代理进程重启后恢复。异常断电后的状态取决于文件系统持久化。若状态文件无法读取或解析，代理会拦截已配置维护密钥的子服，其他子服仍正常处理连接。请恢复有效的 `maintenance.properties` 备份后重启代理。
 
-AEMobileChat 1.11.0 及以上的 `gtchat:kickall` / `essentials:kickall` 在踢出前经玩家连接发送 `aemobile:maintenance`：1 字节版本、1 字节操作 `1=update_reason`、2 字节 UTF-8 长度、至多 160 字符的纯文字理由。代理仅接受已注册子服连接发来的合法负载，只更新**当前已处于维护状态**的子服提示并持久化新提示；未维护时不开启维护、不改固定提示，解除维护时随状态一起清除。旧配置无需手工添加 `reason-format`，缺省使用上面的模板；也可用 `/gtchat reload` 前先重启代理使新配置生效。最终提示最多 256 字符，模板非法或超长时保持原提示并记录告警。
+HorizonChat 1.11.0 及以上的 `gtchat:kickall` / `essentials:kickall` 在踢出前经玩家连接发送 `aemobile:maintenance`：1 字节版本、1 字节操作 `1=update_reason`、2 字节 UTF-8 长度、至多 160 字符的纯文字理由。代理仅接受已注册子服连接发来的合法负载，只更新**当前已处于维护状态**的子服提示并持久化新提示；未维护时不开启维护、不改固定提示，解除维护时随状态一起清除。旧配置无需手工添加 `reason-format`，缺省使用上面的模板；也可用 `/horizonchat reload` 前先重启代理使新配置生效。最终提示最多 256 字符，模板非法或超长时保持原提示并记录告警。
 
 ## TAB 样式下发
 
 **文案只有一个来源：子服 ServerUtilities 的 `tab.headerText` / `tab.footerText`。**
 
-- AEMobile 3.5.1+ 在玩家登录时反射读本服 `ServerUtilitiesConfig.tab.headerText/footerText`，
+- Horizon 3.5.1+ 在玩家登录时反射读本服 `ServerUtilitiesConfig.tab.headerText/footerText`，
   通过 `tab_source` 上报给代理；内容没变不重复发。代理按子服缓存，玩家进服时下发。
 - **不用在每台后端填子服名**（3.5.2+）：后端上报自己 `server.properties` 的 `server-port`，
   代理在 `servers:` 里按端口反查（如 25588 → `mgl`），命中时日志输出
@@ -145,7 +147,7 @@ AEMobileChat 1.11.0 及以上的 `gtchat:kickall` / `essentials:kickall` 在踢�
   `\n` 换行、`&` 颜色码由客户端转 `§`），文案里的 `{PLAYER}` / `{SERVER}` / `{ONLINE}` 会替换成当前值。
 - `ServerConnectedEvent` 触发时客户端还在跑 FML 握手，握手期间的自定义负载会被客户端丢弃，
   所以按 `delays-ms` 阶梯重发；切服或断线后自动停止，不会向旧连接发送。
-- **客户端要求**：GTNH 整合包自带的 ServerUtilities，外加 [AEMobile](https://github.com/Huaxidesu/AEMobile)
+- **客户端要求**：GTNH 整合包自带的 ServerUtilities，外加 [Horizon](https://github.com/Huaxidesu/Horizon)
   3.5.0+ 的后备钩子（3.6.1 起还会自动处理下述冲突）。
 
 ## 跨服玩家列表
@@ -178,7 +180,7 @@ AEMobileChat 1.11.0 及以上的 `gtchat:kickall` / `essentials:kickall` 在踢�
 - **配色**：本服队伍名用队伍色、电压用 GT 原生色、玩家名白色；**跨服整条灰化**
   （队伍名、电压、玩家名全部 `§7`），否则别人服的玩家看起来和自己的队友一样。
 
-队伍与电压数据在子服里，代理读不到，由 AEMobile 3.7.2+ 通过 `tab_teams` 上报
+队伍与电压数据在子服里，代理读不到，由 Horizon 3.7.2+ 通过 `tab_teams` 上报
 （`玩家名 → 组名 \t 队伍色 \t 电压`）。上报是变更驱动的，玩家进出会立刻触发。
 
 ### 电压的显示形式
@@ -227,18 +229,18 @@ relay:
 | 参与方 | 行为 |
 |---|---|
 | NecroTempus 的 PlayerTab | `PlayerTabEnabled=true` 时每帧先 `setCanceled(true)` 再自己画一份（无页眉页脚） |
-| AEMobile `TabOverlayHook`（3.5.0+） | 事件被抢占时撤销 cancel，直接调 SU 的 `ModernTabRenderer.render()` |
+| Horizon `TabOverlayHook`（3.5.0+） | 事件被抢占时撤销 cancel，直接调 SU 的 `ModernTabRenderer.render()` |
 | ServerUtilities mixin | 画带页眉页脚的现代 TAB |
 
-- NecroTempus 与 AEMobile 钩子同时在场 → Necro 画一份、SU 画一份 = **重叠**；
-- 只有 NecroTempus 在场（没装 AEMobile）→ SU 的渲染器永远执行不到 = **页眉页脚不显示**。
+- NecroTempus 与 Horizon 钩子同时在场 → Necro 画一份、SU 画一份 = **重叠**；
+- 只有 NecroTempus 在场（没装 Horizon）→ SU 的渲染器永远执行不到 = **页眉页脚不显示**。
 - **修复**：客户端 `config/NecroTempusConfig.cfg` 里 `B:PlayerTab=false`；
-  AEMobile **3.6.1+** 客户端检测到 SU 时会在启动阶段自动停用它（日志搜
+  Horizon **3.6.1+** 客户端检测到 SU 时会在启动阶段自动停用它（日志搜
   `检测到 NecroTempus 的 PlayerTab 已开启`），配置文件丢了也不会复发。
 - `BetterPingDisplay` 是同类冲突：在同一事件里 cancel 后整份重画原版 TAB，直接覆盖 SU 的渲染，
   移除或禁用即可。
 - 排查这类问题先对比「正常的实例」和「异常的实例」的 mods 哈希与 `config/` 差异，不要急于修改代码。
-  实际案例：玩家导出包与测试实例的 mods 完全一致（含同 sha256 的 AEMobile 客户端包），
+  实际案例：玩家导出包与测试实例的 mods 完全一致（含同 sha256 的 Horizon 客户端包），
   唯一差异是导出包缺 `NecroTempusConfig.cfg`、开关走默认 `true`，于是只有导出包重叠。
 
 ## 超长聊天守卫
@@ -253,17 +255,17 @@ relay:
 | 位置 | 能否阻止断线 | 原因 |
 |---|---|---|
 | 代理管道（本插件，`inbound-boss` 之前） | 能 | 校验发生在更靠后的处理器里，此处可以改写消息 |
-| 子服 Forge 模组（含 AEMobileChat） | 不能 | 代理在转发之前就断开了，子服收不到这条消息 |
+| 子服 Forge 模组（含 HorizonChat） | 不能 | 代理在转发之前就断开了，子服收不到这条消息 |
 | 代理插件监听 `ChatEvent` | 不能 | 校验在事件构造之前 |
 
 **做法是拆分，不是改走自定义通道。** 每段都是合法的 `C01PacketChatMessage`，子服的禁言、过滤、
-聊天记录以及其他模组的 `ServerChatEvent` 全部照常生效。改走自定义负载通道（如 AEMobileChat 的
+聊天记录以及其他模组的 `ServerChatEvent` 全部照常生效。改走自定义负载通道（如 HorizonChat 的
 `gtnchat` 信道）可以做到内容无损，但会绕过 `NetHandlerPlayServer.processChatMessage` 的全部治理逻辑，
 被禁言的玩家只需改用长消息即可发言。
 
 行为说明：
 
-- 单段上限统一为 **256 字符**，与 GTNH 客户端 Hodgepodge `longerSentMessages=true` 对齐；1.7.10 子服需同时安装放宽 `C01PacketChatMessage` 上限到 256 的 AEMobileChat 服务端包。
+- 单段上限统一为 **256 字符**，与 GTNH 客户端 Hodgepodge `longerSentMessages=true` 对齐；1.7.10 子服需同时安装放宽 `C01PacketChatMessage` 上限到 256 的 HorizonChat 服务端包。
 - 总长超过 `chat-guard.max-length` 的部分截断，不会发送。
 - 超长消息始终拆成多条发送；旧配置中的 `split: false` 会被忽略。
 - 以 `/` 开头的消息不拆分：拆开后第二段起会被子服当作普通聊天执行。这类消息不转发，
@@ -282,8 +284,8 @@ relay:
 | 位置 | 配置项 | 作用 |
 |---|---|---|
 | 客户端 | `config/hodgepodge.cfg` → `tweaks.B:longerSentMessages` | GTNH 默认 `true`。Hodgepodge 的 `MixinC01PacketChatMessage_LongerMessages` 把 `C01PacketChatMessage` 构造器的截断值由原版 100 改成 **256**，`false` 时回到原版 100。GTNH 2.9.0 的该项是布尔值，**只有这两档**，没有可填数字的选项 |
-| 子服 | `config/gtnchat/config.yml` → `chat.max-length` | 数字，默认 256。AEMobileChat 在服务端成型聊天时按此截断。客户端上的同名文件只影响单机：实测改成 2000 后代理仍然只收到 256 字符，限制来自上表的 Hodgepodge 项。调到小于单段长度时该段会被截掉 |
-| 代理 | `plugins/AEMobileBridge/config.yml` → `chat-guard.max-length` | 数字，默认 500。总长超过此值的部分不发送 |
+| 子服 | `config/gtnchat/config.yml` → `chat.max-length` | 数字，默认 256。HorizonChat 在服务端成型聊天时按此截断。客户端上的同名文件只影响单机：实测改成 2000 后代理仍然只收到 256 字符，限制来自上表的 Hodgepodge 项。调到小于单段长度时该段会被截掉 |
+| 代理 | `plugins/HorizonBridge/config.yml` → `chat-guard.max-length` | 数字，默认 500。总长超过此值的部分不发送 |
 
 三者关系：
 
@@ -292,7 +294,7 @@ relay:
 - `chat-guard.max-length` 只在小于实际消息长度时生效，最小按 256 执行。GTNH 默认客户端上限为 256，
   256 字符以内整条发送，257–500 字符按 256 拆成多段，超过 500 的部分截断。默认 500 为总长留出余量。
 - `chat-guard.max-length` 最小按 256 生效，不能再调到 200；需要更严格限制时由上游聊天治理处理。
-- `chat.max-length` 应不小于 256，否则子服会在 AEMobileChat 成型时再截一次。
+- `chat.max-length` 应不小于 256，否则子服会在 HorizonChat 成型时再截一次。
 
 生效方式：改客户端配置后重启客户端；改 `chat-guard.max-length` 后重启代理。
 实测 120、256 字符整条送达；257 字符拆为 256+1，300 字符拆为 256+44，500 字符拆为 256+244。
@@ -323,4 +325,4 @@ $env:JAVA_HOME="D:/Library/DevelopmentKit/Java/Zulu/zulu8"
 ./build.ps1
 ```
 
-产物：`AEMobileBridge.jar`，复制到 BC `plugins/`。
+产物：`HorizonBridge.jar`，复制到 BC `plugins/`。

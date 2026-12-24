@@ -1,4 +1,4 @@
-package dev.youtiao.aemobile.bridge;
+package dev.dsmnh.horizon.bridge;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
@@ -45,7 +45,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 /**
- * AEMobileBridge：代理侧通用命令桥与 TAB 样式下发。
+ * HorizonBridge：代理侧通用命令桥与 TAB 样式下发。
  *
  * <p>后端 mod 通过 127.0.0.1 的 JSON TCP 把「以某个玩家身份执行一条代理命令」的请求发过来，
  * 本插件用捕获型 CommandSender 执行，把命令返回的聊天原样回给 App —— 不发到公屏。
@@ -53,7 +53,7 @@ import java.util.concurrent.TimeUnit;
  * <p>同时注册 ServerUtilities 的 {@code SU|TabHF} 信道，玩家进入子服时自动通过 BC 代理下发
  * 定制的对称 GTNH 风格 TAB Header/Footer，客户端无需修改配置、无需重启即可实时生效。
  */
-public final class AEMobileBridge extends Plugin implements Listener {
+public final class HorizonBridge extends Plugin implements Listener {
 
     public static final String TAB_CHANNEL = "SU|TabHF";
 
@@ -157,8 +157,28 @@ public final class AEMobileBridge extends Plugin implements Listener {
      */
     private final Map<String, String[]> suTabByServer = new ConcurrentHashMap<String, String[]>();
 
+    /** 插件名从 AEMobileBridge 改为 HorizonBridge 后，首次启动沿用旧数据目录中的配置、密钥与状态。 */
+    private void migrateLegacyDataFolder() {
+        File current = getDataFolder();
+        File legacy = new File(current.getParentFile(), "AEMobileBridge");
+        if (legacy.equals(current) || !legacy.isDirectory()) return;
+        try {
+            String[] present = current.list();
+            if (current.isDirectory() && present != null && present.length > 0) {
+                getLogger().warning("Both legacy plugins/AEMobileBridge and plugins/HorizonBridge exist; using HorizonBridge and leaving legacy untouched.");
+                return;
+            }
+            if (current.isDirectory()) java.nio.file.Files.deleteIfExists(current.toPath());
+            java.nio.file.Files.move(legacy.toPath(), current.toPath());
+            getLogger().info("Migrated legacy plugin data folder AEMobileBridge -> HorizonBridge.");
+        } catch (java.io.IOException e) {
+            getLogger().warning("Cannot migrate legacy plugins/AEMobileBridge automatically: " + e);
+        }
+    }
+
     @Override
     public void onEnable() {
+        migrateLegacyDataFolder();
         loadConfig();
         maintenance = new MaintenanceGate(getDataFolder().toPath().resolve("maintenance.properties"),
                 maintenanceTokens, secret, name -> {
@@ -179,7 +199,7 @@ public final class AEMobileBridge extends Plugin implements Listener {
         getProxy().getPluginManager().registerCommand(this, serverBindings.unbindCommand());
         getProxy().getPluginManager().registerListener(this, this);
         startServer();
-        getLogger().info("AEMobileBridge listening on " + bind + ":" + port
+        getLogger().info("HorizonBridge listening on " + bind + ":" + port
                 + " commands=" + allowedCommands + " prefixes=" + prefixes
                 + " tabEnabled=" + tabEnabled + " chatGuard=" + chatGuard.isEnabled());
     }
@@ -525,7 +545,7 @@ public final class AEMobileBridge extends Plugin implements Listener {
             public void run() {
                 acceptLoop();
             }
-        }, "AEMobileBridge-accept");
+        }, "HorizonBridge-accept");
         thread.setDaemon(true);
         thread.start();
     }
@@ -547,7 +567,7 @@ public final class AEMobileBridge extends Plugin implements Listener {
                 if (running) getLogger().warning("accept failed: " + t);
                 break;
             }
-            Thread worker = new Thread(new ClientHandler(socket), "AEMobileBridge-client");
+            Thread worker = new Thread(new ClientHandler(socket), "HorizonBridge-client");
             worker.setDaemon(true);
             worker.start();
         }

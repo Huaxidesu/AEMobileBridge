@@ -1,4 +1,4 @@
-name: AEMobileBridge
-main: dev.youtiao.aemobile.bridge.AEMobileBridge
-version: 1.5.2
-author: AEMobile
+name: HorizonBridge
+main: dev.dsmnh.horizon.bridge.HorizonBridge
+version: 2.0.0
+author: Horizon

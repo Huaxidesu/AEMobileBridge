@@ -1,4 +1,4 @@
-package dev.youtiao.aemobile.bridge;
+package dev.dsmnh.horizon.bridge;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -59,7 +59,7 @@ final class TabRoster {
     /** SU 的 modid，用来判断客户端装没装它。 */
     private static final String SU_MODID = "serverutilities";
 
-    private final AEMobileBridge plugin;
+    private final HorizonBridge plugin;
 
     /** 各子服上报的「玩家名 → 组名\t颜色」。队伍在子服里，代理读不到。 */
     private final ConcurrentMap<String, Map<String, String>> teamsByServer =
@@ -69,7 +69,7 @@ final class TabRoster {
     private final ConcurrentMap<String, Map<String, String>> sentTo =
             new ConcurrentHashMap<String, Map<String, String>>();
 
-    TabRoster(AEMobileBridge plugin) {
+    TabRoster(HorizonBridge plugin) {
         this.plugin = plugin;
     }
 
