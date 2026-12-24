@@ -53,10 +53,10 @@ tab:
   footer: "&7本服: &b{SERVER}"
 chat-guard:
   enabled: true
-  # 单条消息的总长上限（UTF-16 字符数）；协议上限由客户端版本决定，1.7.10 为 100，1.11+ 为 256。
-  # 客户端实际能发多少由客户端的 hodgepodge.cfg（longerSentMessages）决定，见「长度上限由客户端配置决定」
+  # 单条消息的总长上限（UTF-16 字符数）；单段协议上限固定按 256 执行，与 GTNH 客户端 Hodgepodge 对齐。
+  # 旧配置中的 enabled:false、split:false 会被忽略，max-length 小于 256 时按 256 生效。
   max-length: 500
-  # true 拆成多条发送；false 只截断到协议上限
+  # 始终按 256 字符单段拆分；notify 控制是否向发送者提示。
   split: true
   # 是否向发送者提示处理结果
   notify: true
@@ -259,9 +259,9 @@ relay:
 
 行为说明：
 
-- 上限按客户端协议版本判定，与代理的校验保持一致：协议 315（1.11）起为 256 字符，之前为 100。
+- 单段上限统一为 **256 字符**，与 GTNH 客户端 Hodgepodge `longerSentMessages=true` 对齐；1.7.10 子服需同时安装放宽 `C01PacketChatMessage` 上限到 256 的 AEMobileChat 服务端包。
 - 总长超过 `chat-guard.max-length` 的部分截断，不会发送。
-- `chat-guard.split: true` 时拆成多条发送；`false` 时只截断到协议上限（用于对照验证）。
+- 超长消息始终拆成多条发送；旧配置中的 `split: false` 会被忽略。
 - 以 `/` 开头的消息不拆分：拆开后第二段起会被子服当作普通聊天执行。这类消息不转发，
   并向发送者输出「命令超过 N 字符，未发送」。
 - 拆分按 UTF-16 单元进行，末位是高位代理字符时回退一位，不会切出孤立的代理字符（emoji 每个占两个单元）。
@@ -285,26 +285,23 @@ relay:
 
 - 客户端上限（100 或 256）先起作用。超出的字符在客户端就被截掉，到不了代理，代理也补不回来。
   想让玩家发更长的内容，只能改客户端：`B:longerSentMessages=true`（256）已是 GTNH 提供的最大值。
-- `chat-guard.max-length` 只在小于客户端上限时才真正生效。GTNH 默认客户端为 256，
-  线上实际形态是 256 字符拆 3 段（100 + 100 + 56），默认 500 是给「客户端被改过、
-  或装了别的聊天 mod」的情况留余量，默认配置下不会触发截断。
-- 要严格限制长度，把 `chat-guard.max-length` 调到目标值（例如 200），超出部分由代理截断并向发送者提示；
-  要让消息完整送达，保持它不小于客户端上限即可。
-- `chat.max-length` 应大于单段长度（100），否则子服会在 AEMobileChat 成型时再截一次。
+- `chat-guard.max-length` 只在小于实际消息长度时生效，最小按 256 执行。GTNH 默认客户端上限为 256，
+  256 字符以内整条发送，257–500 字符按 256 拆成多段，超过 500 的部分截断。默认 500 为总长留出余量。
+- `chat-guard.max-length` 最小按 256 生效，不能再调到 200；需要更严格限制时由上游聊天治理处理。
+- `chat.max-length` 应不小于 256，否则子服会在 AEMobileChat 成型时再截一次。
 
-生效方式：改客户端配置后重启客户端；改 `chat-guard.max-length` 后重启代理
-（`chat_guard` op 只能在运行时切换 `enabled`，不改其它项）。实测 99 字符不介入，
-101 字符拆 2 段，256 字符拆 3 段。
+生效方式：改客户端配置后重启客户端；改 `chat-guard.max-length` 后重启代理。
+实测 120、256 字符整条送达；257 字符拆为 256+1，300 字符拆为 256+44，500 字符拆为 256+244。
 
 排查与验证：
 
 1. 服务端启动日志出现 `chatGuard=true` 表示配置已加载；
-2. 玩家登录后发一条超过 100 字符的聊天，应正常发出且不掉线；
+2. 玩家登录后发一条 120 或 256 字符的聊天，应正常发出且不掉线；超过 256 字符时按 256 分段；
 3. 通过 `chat_guard` op 查看计数：`overLong` 为超长消息数，`splitMessages` 为拆分次数，
    `segments` 为总段数，`rejectedCommands` 为被拒绝的超长命令数；
 4. 若计数未增长，说明玩家连接的管道里没有装上守卫，检查日志中是否有 `聊天守卫注入失败`。
 
-`chat-guard.enabled: false` 时守卫不介入，保持 1.1.x 的行为（超长消息照旧断线），用于快速回滚与对照。
+长消息保护始终启用，旧配置中的 `chat-guard.enabled: false` 或 `chat-guard.split: false` 会被忽略；`chat-guard.max-length` 至少按 256 生效，`notify` 仍可关闭分条提示。
 
 ## 离线玩家
 

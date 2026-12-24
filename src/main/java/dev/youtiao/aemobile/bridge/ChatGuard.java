@@ -19,7 +19,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.logging.Level;
 
 /**
- * 聊天守卫：把超过协议上限的聊天拆成多条合法消息后放行。
+ * 聊天守卫：把超过 256 字符单段上限的聊天拆成多条合法消息后放行。
  *
  * <p>断点位置在代理。{@code UpstreamBridge.handle(Chat)} 先执行
  * {@code Preconditions.checkArgument(message.length() <= limit, "Chat message too long")}，
@@ -41,10 +41,11 @@ final class ChatGuard {
     /** 管道中的处理器名，用于幂等检查。 */
     static final String HANDLER_NAME = "aemobile-chatguard";
 
-    /** 与 {@code UpstreamBridge.handle(Chat)} 一致：1.11（协议 315）起上限为 256。 */
-    private static final int PROTOCOL_SWITCH = 315;
-    private static final int LIMIT_LEGACY = 100;
-    private static final int LIMIT_MODERN = 256;
+    /**
+     * 1.7.10 后端由 AEMobileChat 的 C01 上限补丁放宽到 256，与客户端 Hodgepodge
+     * {@code longerSentMessages=true} 对齐；代理只拆分超过 256 字符的消息。
+     */
+    static final int PROTOCOL_LIMIT = 256;
 
     private final AEMobileBridge plugin;
 
@@ -67,9 +68,10 @@ final class ChatGuard {
     // ------------------------------------------------------------ config
 
     void configure(Configuration c) {
-        enabled = c.getBoolean("chat-guard.enabled", true);
-        maxLength = Math.max(1, c.getInt("chat-guard.max-length", 500));
-        split = c.getBoolean("chat-guard.split", true);
+        // 旧配置可能残留 enabled=false 或 split=false；长消息保护不再允许被关闭。
+        enabled = true;
+        maxLength = Math.max(PROTOCOL_LIMIT, c.getInt("chat-guard.max-length", 500));
+        split = true;
         notify = c.getBoolean("chat-guard.notify", true);
     }
 
@@ -85,7 +87,8 @@ final class ChatGuard {
     }
 
     void setEnabled(boolean value) {
-        enabled = value;
+        // 长消息保护始终启用，保留方法兼容旧调用方。
+        enabled = true;
     }
 
     // ------------------------------------------------------------ injection
@@ -231,15 +234,16 @@ final class ChatGuard {
         return wrapper.packet instanceof Chat ? wrapper : null;
     }
 
-    /**
-     * 玩家协议版本对应的单条上限，与 {@code UpstreamBridge.handle(Chat)} 的判定保持一致。
-     * 版本读取失败时按 1.7.10 处理，该值是更严格的一侧。
-     */
+    /** 已部署的 1.7.10 后端与代理均接受 256 字符；此方法保留协议参数以便状态诊断。 */
+    static int protocolLimit(int protocolVersion) {
+        return PROTOCOL_LIMIT;
+    }
+
     private static int protocolLimit(ProxiedPlayer player) {
         try {
-            return player.getPendingConnection().getVersion() >= PROTOCOL_SWITCH ? LIMIT_MODERN : LIMIT_LEGACY;
+            return protocolLimit(player.getPendingConnection().getVersion());
         } catch (Throwable t) {
-            return LIMIT_LEGACY;
+            return PROTOCOL_LIMIT;
         }
     }
 
@@ -307,16 +311,16 @@ final class ChatGuard {
     // ------------------------------------------------------------ status
 
     /**
-     * 返回当前配置与计数。{@code changeEnabled} 为真时先按 {@code newEnabled} 修改开关，
-     * 用于在不重启代理的前提下对照验证。
+     * 返回当前配置与计数。保留 {@code changeEnabled}/{@code newEnabled} 参数兼容旧管理调用；
+     * 长消息保护始终启用，旧调用不能再关闭守卫。
      */
     JsonObject status(boolean changeEnabled, Boolean newEnabled) {
-        if (changeEnabled && newEnabled != null) {
-            enabled = newEnabled;
-        }
+        // 长消息保护始终开启；忽略旧管理接口的关闭请求，保留字段兼容现有调用方。
+        enabled = true;
         JsonObject out = new JsonObject();
         out.addProperty("ok", true);
         out.addProperty("enabled", enabled);
+        out.addProperty("protocolLimit", PROTOCOL_LIMIT);
         out.addProperty("maxLength", maxLength);
         out.addProperty("split", split);
         out.addProperty("notify", notify);
