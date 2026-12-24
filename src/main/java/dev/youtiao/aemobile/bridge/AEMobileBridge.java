@@ -9,7 +9,9 @@ import com.google.gson.JsonPrimitive;
 import net.md_5.bungee.api.ProxyServer;
 import net.md_5.bungee.api.config.ServerInfo;
 import net.md_5.bungee.api.connection.ProxiedPlayer;
+import net.md_5.bungee.api.connection.Server;
 import net.md_5.bungee.api.event.PlayerDisconnectEvent;
+import net.md_5.bungee.api.event.PluginMessageEvent;
 import net.md_5.bungee.api.event.PostLoginEvent;
 import net.md_5.bungee.api.event.ServerConnectedEvent;
 import net.md_5.bungee.api.event.ServerConnectEvent;
@@ -69,6 +71,7 @@ public final class AEMobileBridge extends Plugin implements Listener {
     private static final int DEFAULT_CAPTURE_MS = 800;
 
     private final Map<String, String> maintenanceTokens = new HashMap<>();
+    private String maintenanceReasonFormat = MaintenanceReasons.DEFAULT_FORMAT;
     private MaintenanceGate maintenance;
     private ServerBindings serverBindings;
     private final ChatGuard chatGuard = new ChatGuard(this);
@@ -165,6 +168,7 @@ public final class AEMobileBridge extends Plugin implements Listener {
         if (tabEnabled) {
             getProxy().registerChannel(TAB_CHANNEL);
         }
+        getProxy().registerChannel(MaintenanceReasons.CHANNEL);
         if (tabListGlobal) {
             tabRoster = new TabRoster(this);
             tabRoster.start();
@@ -190,6 +194,10 @@ public final class AEMobileBridge extends Plugin implements Listener {
             }
         }
         try {
+            getProxy().unregisterChannel(MaintenanceReasons.CHANNEL);
+        } catch (Throwable ignored) {
+        }
+        try {
             getProxy().getPluginManager().unregisterCommands(this);
             getProxy().getPluginManager().unregisterListener(this);
         } catch (Throwable ignored) {
@@ -211,6 +219,32 @@ public final class AEMobileBridge extends Plugin implements Listener {
     @EventHandler(priority = EventPriority.HIGHEST)
     public void onServerSwitch(ServerSwitchEvent event) {
         maintenance.onSwitch(event.getPlayer());
+    }
+
+    /** AEMobileChat 在停服踢出前经后端子服连接上报本次理由；只更新已经激活的维护提示。 */
+    @EventHandler
+    public void onMaintenanceReason(PluginMessageEvent event) {
+        if (!MaintenanceReasons.CHANNEL.equals(event.getTag())) return;
+        if (!(event.getSender() instanceof Server)) return;
+        event.setCancelled(true);
+        String server = ((Server) event.getSender()).getInfo().getName();
+        String reason = MaintenanceReasons.decodeReason(event.getData());
+        if (reason == null) {
+            getLogger().warning("Ignored invalid maintenance reason payload from " + server);
+            return;
+        }
+        String message = MaintenanceReasons.renderMessage(maintenanceReasonFormat, reason);
+        if (message == null) {
+            getLogger().warning("Maintenance reason format is empty, contains control characters, or exceeds "
+                    + MaintenanceReasons.MAX_MESSAGE_CHARS + " characters; keeping previous message.");
+            return;
+        }
+        if (!maintenance.updateReasonMessage(server, message)) {
+            // 未处于维护是正常情况（例如管理员直接调用 gtchat:kickall）；不做持久化、不开启维护。
+            if (getProxy().getLogger().isLoggable(java.util.logging.Level.FINE)) {
+                getLogger().fine("Ignored maintenance reason update from " + server + ": server is not under maintenance or message is unchanged invalid");
+            }
+        }
     }
 
     /**
@@ -399,6 +433,7 @@ public final class AEMobileBridge extends Plugin implements Listener {
                 // 子服名到中文名的映射，跨服播报的前缀取这里
                 defaults.set("relay.server-display.tks", "天空树");
                 defaults.set("relay.server-display.sjd", "世界岛");
+                defaults.set("maintenance.reason-format", MaintenanceReasons.DEFAULT_FORMAT);
                 ChatGuard.writeDefaults(defaults);
                 provider.save(defaults, file);
             }
@@ -446,6 +481,10 @@ public final class AEMobileBridge extends Plugin implements Listener {
             tabHeader = c.getString("tab.header", DEFAULT_TAB_HEADER);
             tabFooter = c.getString("tab.footer", DEFAULT_TAB_FOOTER);
             chatGuard.configure(c);
+            maintenanceReasonFormat = c.getString("maintenance.reason-format", MaintenanceReasons.DEFAULT_FORMAT);
+            if (maintenanceReasonFormat == null || maintenanceReasonFormat.trim().isEmpty()) {
+                maintenanceReasonFormat = MaintenanceReasons.DEFAULT_FORMAT;
+            }
             Configuration tokens = c.getSection("maintenance.tokens");
             for (String name : tokens.getKeys()) {
                 Object value = tokens.get(name);

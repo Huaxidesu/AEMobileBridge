@@ -94,7 +94,7 @@ final class MaintenanceGate {
         return name == null ? server : name;
     }
 
-    private String blockedMessage(String name) {
+    String blockedMessage(String name) {
         if (!storageAvailable) return configuredServers.contains(name) ? STORAGE_MESSAGE : null;
         return closed.get(name);
     }
@@ -164,6 +164,29 @@ final class MaintenanceGate {
         response.addProperty("server", requested);
         response.addProperty("active", closed.containsKey(server));
         return response;
+    }
+
+    /**
+     * 更新已处于维护状态的子服的动态提示。只由经校验的后端子服连接调用，不使用维护 token。
+     * 未维护、非法的消息或持久化失败均不改内存状态，返回 false。
+     */
+    synchronized boolean updateReasonMessage(String serverName, String message) {
+        if (!storageAvailable || !validMessage(message)) return false;
+        String key = stateKey(serverName);
+        String previous = closed.get(key);
+        if (previous == null) return false;
+        if (previous.equals(message)) return true;
+        Map<String, String> next = new HashMap<>(closed);
+        next.put(key, message);
+        try {
+            persist(next);
+        } catch (IOException | SecurityException e) {
+            logger.warning("Cannot write updated maintenance reason: " + e.getClass().getSimpleName());
+            return false;
+        }
+        closed = next;
+        logger.info("Maintenance reason updated for " + key);
+        return true;
     }
 
     private void persist(Map<String, String> next) throws IOException {
